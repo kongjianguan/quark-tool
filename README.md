@@ -8,8 +8,8 @@
 
 ```bash
 cd /Users/he/workspace/git_repo/quark-tool
-npm install
-npm run tauri dev
+pnpm install
+pnpm tauri dev
 ```
 
 Tauri 会自动启动本地 FastAPI 服务；首次使用前先运行一次 `./run.sh`，让仓库创建 `.venv` 并安装 Python 依赖。

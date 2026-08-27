@@ -4,11 +4,11 @@ Tauri 2 桌面壳负责启动本地 FastAPI 服务，并把当前分享中的媒
 
 ## 本地开发
 
-前置条件：Rust、Node.js、Python 依赖和 mpv。
+前置条件：Rust、Node.js、pnpm、Python 依赖和 mpv。
 
 ```sh
-npm install
-npm run tauri dev
+pnpm install
+pnpm tauri dev
 ```
 
 启动时 Rust 会优先复用 `127.0.0.1:8321` 上已有的服务；端口空闲时使用仓库 `.venv` 启动 `uvicorn app.main:app`。可用 `QUARK_TOOL_ROOT` 指定仓库路径，用 `QUARK_MPV_PATH` 指定 mpv 可执行文件。

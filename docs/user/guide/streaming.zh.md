@@ -4,9 +4,9 @@
 
 ## 准备
 
-1. 安装 Rust、Node.js、Python 依赖和 mpv。
+1. 安装 Rust、Node.js、pnpm、Python 依赖和 mpv。
 2. 首次使用时先在仓库根目录运行一次 `./run.sh`，创建 `.venv` 并安装 Python 依赖。
-3. 运行 `npm install`，再运行 `npm run tauri dev` 启动桌面应用。Tauri 会自动启动本地 FastAPI 服务。
+3. 运行 `pnpm install`，再运行 `pnpm tauri dev` 启动桌面应用。Tauri 会自动启动本地 FastAPI 服务。
 4. 点击“扫码登录夸克”，使用夸克 App 完成登录。
 
 登录 Cookie 只保存在本机 `data/cookies.json`。播放时 Tauri WebView 和 mpv 都不会接触 Quark Cookie 或原始 Quark 临时签名 URL。

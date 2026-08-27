@@ -8,8 +8,8 @@
 cd /Users/he/workspace/git_repo/quark-tool
 ./run.sh
 # 依赖安装完成后按 Ctrl-C 停止服务。
-npm install
-npm run tauri dev
+pnpm install
+pnpm tauri dev
 ```
 
 先运行一次 `./run.sh` 创建 `.venv` 并安装 Python 依赖，再停止该服务后启动 Tauri。Tauri 桌面壳会自动启动本地 FastAPI 服务。只调试 API 时保持 `./run.sh` 运行并使用 `http://127.0.0.1:8321`。
