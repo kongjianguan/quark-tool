@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f7f8fa">
+  <title>Quark Flow · 分享流媒体文件管理器</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand-lockup">
+        <div class="brand-mark" aria-hidden="true"><span></span><span></span><span></span></div>
+        <div>
+          <div class="brand-name">Quark Flow</div>
+          <div class="brand-subtitle">分享链接 · 流媒体文件管理器</div>
+        </div>
+      </div>
+      <div class="top-actions">
+        <span id="sessionBadge" class="status-badge status-offline"><span class="status-dot"></span>未登录</span>
+        <button id="themeBtn" class="icon-button" type="button" title="切换主题" aria-label="切换主题">◐</button>
+        <button id="logoutBtn" class="text-button hidden" type="button">退出</button>
+      </div>
+    </header>
+
+    <main class="page-grid">
+      <section id="loginPanel" class="welcome-panel">
+        <div class="welcome-copy">
+          <div class="eyebrow">PRIVATE MEDIA SPACE</div>
+          <h1>把分享链接变成<br><em>可浏览、可播放</em>的文件空间</h1>
+          <p>在工具内完成登录，签名过期时自动续期。视频仍由夸克提供，浏览器只拿到当前播放所需的 Range 数据。</p>
+          <button id="loginBtn" class="accent-button" type="button"><span class="button-icon">⌁</span>扫码登录夸克</button>
+          <p id="loginHint" class="inline-hint">Cookie 只保存在本机，不会显示给播放器。</p>
+        </div>
+        <div class="login-art" aria-hidden="true">
+          <div class="art-orbit orbit-one"></div>
+          <div class="art-orbit orbit-two"></div>
+          <div class="art-card">
+            <div class="art-card-head"><span></span><span></span><span></span></div>
+            <div class="art-wave"><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+            <div class="art-lines"><span></span><span></span><span></span></div>
+          </div>
+          <div class="art-chip">RANGE / 206</div>
+        </div>
+        <div id="qrBox" class="qr-modal hidden" role="dialog" aria-live="polite">
+          <div class="qr-dialog">
+            <button id="qrCloseBtn" class="dialog-close" type="button" aria-label="关闭">×</button>
+            <div class="eyebrow">QUARK ACCOUNT</div>
+            <h2>用夸克 App 扫码</h2>
+            <img id="qrImg" alt="夸克登录二维码">
+            <p id="qrStatus">等待扫码…</p>
+          </div>
+        </div>
+      </section>
+
+      <section id="workspace" class="workspace hidden">
+        <div class="workspace-toolbar">
+          <div class="share-input-wrap">
+            <span class="link-glyph" aria-hidden="true">↗</span>
+            <input id="shareUrl" type="url" autocomplete="off" placeholder="粘贴 pan.quark.cn/s/… 分享链接">
+            <input id="sharePwd" class="passcode-input" type="text" autocomplete="off" placeholder="提取码">
+            <button id="openShareBtn" class="accent-button compact" type="button">打开分享</button>
+          </div>
+          <div id="shareInfo" class="toolbar-note">还没有打开分享</div>
+        </div>
+
+        <div class="manager-grid">
+          <aside class="tree-pane panel-surface" aria-label="目录树">
+            <div class="pane-heading">
+              <div><span class="section-kicker">SPACE</span><h2>目录</h2></div>
+              <button id="refreshTreeBtn" class="small-icon-button" type="button" title="刷新目录">↻</button>
+            </div>
+            <div id="treeEmpty" class="empty-state compact-empty"><span class="empty-icon">⌂</span><p>打开一个分享链接<br>目录树会出现在这里</p></div>
+            <div id="treeRoot" class="tree-root"></div>
+            <div class="tree-footer"><span class="tree-led"></span><span>同源代理已就绪</span></div>
+          </aside>
+
+          <section class="file-pane panel-surface" aria-label="文件列表">
+            <div class="pane-heading file-heading">
+              <div class="heading-with-back">
+                <button id="backBtn" class="small-icon-button" type="button" title="返回上级" aria-label="返回上级">‹</button>
+                <div><span id="currentType" class="section-kicker">SHARE</span><h2 id="currentFolderName">选择一个目录</h2></div>
+              </div>
+              <div class="view-actions">
+                <button id="selectAllBtn" class="subtle-button" type="button">全选文件</button>
+                <button id="clearSelBtn" class="subtle-button" type="button">清空</button>
+              </div>
+            </div>
+            <div class="breadcrumb" id="breadcrumb"></div>
+            <div class="file-tools">
+              <label class="search-field"><span>⌕</span><input id="fileSearch" type="search" placeholder="筛选当前目录"></label>
+              <span id="selCount" class="selection-count">0 项已选</span>
+              <button id="downloadBtn" class="subtle-button" type="button" disabled>下载选中</button>
+            </div>
+            <div class="file-list-head"><span>名称</span><span>大小</span><span>修改时间</span><span></span></div>
+            <div id="fileList" class="file-list"></div>
+            <div id="filesHint" class="empty-state hidden"><span class="empty-icon">⌁</span><p>这里还没有文件</p></div>
+          </section>
+
+          <aside class="player-pane panel-surface" aria-label="播放器">
+            <div class="pane-heading player-heading"><div><span class="section-kicker">NOW PLAYING</span><h2>播放</h2></div><span id="playerState" class="player-state">待选择</span></div>
+            <div class="video-stage">
+              <video id="videoPlayer" controls playsinline preload="metadata"></video>
+              <div id="playerEmpty" class="player-empty"><div class="play-orb">▶</div><p>选择视频开始播放</p><span>支持快进、拖动和断点 Range 请求</span></div>
+            </div>
+            <div id="playerMeta" class="player-meta hidden">
+              <div class="media-kind"><span id="mediaKindIcon">▣</span><span id="mediaKind">视频文件</span></div>
+              <h3 id="mediaName">—</h3>
+              <div class="media-facts"><span id="mediaSize">—</span><span id="mediaType">—</span></div>
+              <div id="mediaNotice" class="media-notice hidden"></div>
+            </div>
+          </aside>
+        </div>
+
+        <section class="download-strip panel-surface" aria-label="下载任务">
+          <div class="strip-title"><span class="section-kicker">ACTIVITY</span><strong>下载任务</strong><span id="jobSummary" class="muted-label">暂无任务</span></div>
+          <div id="jobsBox" class="jobs-inline"><span class="muted-label">选择文件后可下载到本机</span></div>
+        </section>
+      </section>
+    </main>
+  </div>
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+  <script src="/static/app.js"></script>
+</body>
+</html>

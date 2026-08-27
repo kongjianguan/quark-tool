@@ -1,0 +1,394 @@
+"""夸克网盘分享浏览/下载工具 - 本地 Web 服务。"""
+
+from __future__ import annotations
+
+import os
+import json
+from pathlib import Path
+from typing import Any
+
+from fastapi import FastAPI, Header, HTTPException
+from fastapi.responses import FileResponse, Response, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+from starlette.background import BackgroundTask
+
+from .cleanup import (
+    DEFAULT_KEEP_FREE,
+    DEFAULT_SAFE_DIRS,
+    build_cleanup_plan,
+    execute_cleanup,
+    scan_root,
+)
+from .downloads import DownloadManager
+from .quark import QuarkClient, QuarkError
+from .streaming import RangeNotSatisfiable, StreamAuthRequired, StreamManager
+
+BASE_DIR = Path(__file__).resolve().parent.parent
+STATIC_DIR = BASE_DIR / "app" / "static"
+DATA_DIR = BASE_DIR / "data"
+
+app = FastAPI(title="Quark Share Tool")
+app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+client = QuarkClient(DATA_DIR)
+downloads = DownloadManager(client)
+streams = StreamManager(client)
+
+# 当前打开的分享上下文（单用户本地工具，放在内存即可）
+current_share: dict[str, Any] = {}
+
+
+def remember_share_items(items: list[dict[str, Any]]) -> None:
+    """Keep metadata for files rendered in the current share tree."""
+    files = current_share.setdefault("files", {})
+    for item in items:
+        files[item["fid"]] = item
+
+
+class Settings(BaseModel):
+    safe_dirs: list[str] = DEFAULT_SAFE_DIRS
+    keep_free_gb: float = 1.0
+    auto_clean: bool = False
+
+
+def load_settings() -> Settings:
+    path = DATA_DIR / "config.json"
+    if path.exists():
+        try:
+            return Settings(**json.loads(path.read_text(encoding="utf-8")))
+        except Exception:
+            pass
+    return Settings()
+
+
+def save_settings(settings: Settings) -> None:
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    (DATA_DIR / "config.json").write_text(
+        json.dumps(settings.model_dump(), ensure_ascii=False, indent=2),
+        encoding="utf-8",
+    )
+
+
+class ShareOpenRequest(BaseModel):
+    url: str
+    passcode: str = ""
+
+
+class DownloadItem(BaseModel):
+    fid: str
+    name: str
+    size: int = 0
+    share_fid_token: str = ""
+    pdir_fid: str = "0"
+
+
+class DownloadStartRequest(BaseModel):
+    files: list[DownloadItem]
+    save_dir: str = str(DATA_DIR / "downloads")
+
+
+class CancelRequest(BaseModel):
+    job_id: str
+
+
+class CleanupRequest(BaseModel):
+    confirm: bool = False
+
+
+class SettingsRequest(BaseModel):
+    safe_dirs: list[str] | None = None
+    keep_free_gb: float | None = None
+    auto_clean: bool | None = None
+
+
+@app.get("/")
+def index() -> FileResponse:
+    return FileResponse(STATIC_DIR / "index.html")
+
+
+@app.get("/api/login/start")
+def login_start() -> dict[str, str]:
+    token, qr_url, request_id = client.start_qr_login()
+    return {
+        "qr_token": token,
+        "request_id": request_id,
+        "qr_image": client.qr_data_url(qr_url),
+    }
+
+
+@app.get("/api/login/status")
+def login_status(qr_token: str, request_id: str) -> dict[str, Any]:
+    status = client.qr_login_status(qr_token, request_id)
+    result: dict[str, Any] = {"status": status}
+    if status == "ok":
+        result["user"] = client.account_info()
+    return result
+
+
+@app.get("/api/account")
+def account() -> dict[str, Any]:
+    if not client.is_logged_in():
+        raise HTTPException(status_code=401, detail="未登录")
+    return client.account_info()
+
+
+@app.post("/api/logout")
+def logout() -> dict[str, bool]:
+    client.logout()
+    return {"ok": True}
+
+
+@app.post("/api/share/open")
+def share_open(req: ShareOpenRequest) -> dict[str, Any]:
+    try:
+        pwd_id, passcode = client.parse_share_url(req.url)
+        if req.passcode:
+            passcode = req.passcode.strip()
+        stoken = client.get_stoken(pwd_id, passcode)
+        items, metadata = client.list_share(pwd_id, stoken, pdir_fid="0")
+    except QuarkError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    current_share.clear()
+    current_share.update({"pwd_id": pwd_id, "passcode": passcode, "stoken": stoken, "files": {}})
+    remember_share_items(items)
+    return {
+        "pwd_id": pwd_id,
+        "stoken": stoken,
+        "items": items,
+        "metadata": metadata,
+    }
+
+
+@app.get("/api/share/files")
+def share_files(pdir_fid: str = "0", page: int = 1) -> dict[str, Any]:
+    if not current_share:
+        raise HTTPException(status_code=400, detail="请先打开分享链接")
+    try:
+        items, metadata = client.list_share(
+            current_share["pwd_id"],
+            current_share["stoken"],
+            pdir_fid=pdir_fid,
+            page=page,
+        )
+    except QuarkError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    remember_share_items(items)
+    return {"items": items, "metadata": metadata}
+
+
+def stream_item_or_404(fid: str) -> dict[str, Any]:
+    if not current_share:
+        raise HTTPException(status_code=400, detail="请先打开分享链接")
+    item = current_share.get("files", {}).get(fid)
+    if not item or item.get("is_dir"):
+        raise HTTPException(status_code=404, detail="文件不在当前分享上下文中，请重新打开目录")
+    return item
+
+
+def open_stream_response(item: dict[str, Any], range_header: str | None) -> StreamingResponse:
+    try:
+        lease = streams.open(item, current_share, range_header)
+    except RangeNotSatisfiable as exc:
+        total = int(item.get("size") or 0)
+        raise HTTPException(
+            status_code=416,
+            detail=str(exc),
+            headers={"Content-Range": f"bytes */{total}"},
+        ) from exc
+    except StreamAuthRequired as exc:
+        raise HTTPException(
+            status_code=401,
+            detail="夸克登录已过期，请重新扫码登录",
+            headers={"X-Quark-Auth-Required": "1"},
+        ) from exc
+    except QuarkError as exc:
+        raise HTTPException(status_code=502, detail=f"流媒体源请求失败: {exc}") from exc
+    return StreamingResponse(
+        lease.iterator,
+        status_code=lease.status_code,
+        headers=lease.headers,
+        background=BackgroundTask(lease.cleanup),
+    )
+
+
+@app.get("/api/share/stream/{fid}")
+def share_stream(fid: str, range_header: str | None = Header(default=None, alias="Range")) -> StreamingResponse:
+    """Proxy a share file as a same-origin, seekable media response."""
+    return open_stream_response(stream_item_or_404(fid), range_header)
+
+
+@app.head("/api/share/stream/{fid}")
+def share_stream_head(fid: str) -> Response:
+    item = stream_item_or_404(fid)
+    try:
+        lease = streams.open(item, current_share, None)
+    except StreamAuthRequired as exc:
+        raise HTTPException(
+            status_code=401,
+            detail="夸克登录已过期，请重新扫码登录",
+            headers={"X-Quark-Auth-Required": "1"},
+        ) from exc
+    except QuarkError as exc:
+        raise HTTPException(status_code=502, detail=f"流媒体源请求失败: {exc}") from exc
+    try:
+        return Response(status_code=lease.status_code, headers=lease.headers)
+    finally:
+        lease.cleanup()
+
+
+@app.post("/api/download/start")
+def download_start(req: DownloadStartRequest) -> dict[str, Any]:
+    if not current_share:
+        raise HTTPException(status_code=400, detail="请先打开分享链接")
+    items = [item.model_dump() for item in req.files]
+    if not items:
+        raise HTTPException(status_code=400, detail="没有可下载的文件（文件夹请先展开）")
+    auto_cleaned = []
+    settings = load_settings()
+    if settings.auto_clean:
+        try:
+            cap = client.capacity()
+            summary = cap.get("capacity_summary") or {}
+            total_capacity = summary.get("sum_capacity") or 0
+            required = sum(item.get("size") or 0 for item in items)
+            keep_free = int(settings.keep_free_gb * 1024 * 1024 * 1024) + required
+            scanned = scan_root(client, settings.safe_dirs)
+            plan = build_cleanup_plan(
+                scanned["items"],
+                safe_names=settings.safe_dirs,
+                total_capacity=total_capacity,
+                total_used=scanned["total_used"],
+                keep_free=keep_free,
+            )
+            if plan["needed"] > 0 and plan["deletions"]:
+                result = execute_cleanup(client, plan["deletions"])
+                auto_cleaned = result["deleted"]
+        except QuarkError as exc:
+            raise HTTPException(status_code=400, detail=f"自动清理失败: {exc}") from exc
+    save_dir = os.path.expanduser(req.save_dir)
+    job_id = downloads.start(
+        items,
+        save_dir,
+        pwd_id=current_share["pwd_id"],
+        stoken=current_share["stoken"],
+    )
+    return {"job_id": job_id, "count": len(items), "auto_cleaned": auto_cleaned}
+
+
+@app.get("/api/downloads")
+def downloads_list() -> Any:
+    return downloads.snapshot()
+
+
+@app.get("/api/downloads/{job_id}")
+def download_job(job_id: str) -> Any:
+    job = downloads.snapshot(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="任务不存在")
+    return job
+
+
+@app.post("/api/downloads/cancel")
+def download_cancel(req: CancelRequest) -> dict[str, bool]:
+    return {"ok": downloads.cancel(req.job_id)}
+
+
+@app.get("/api/config")
+def config() -> dict[str, str]:
+    return {"default_save_dir": str(DATA_DIR / "downloads")}
+
+
+# ---------- 网盘空间 ----------
+
+
+@app.get("/api/drive/capacity")
+def drive_capacity() -> dict[str, Any]:
+    if not client.is_logged_in():
+        raise HTTPException(status_code=401, detail="未登录")
+    try:
+        cap = client.capacity()
+    except QuarkError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return cap
+
+
+@app.get("/api/drive/scan")
+def drive_scan() -> dict[str, Any]:
+    if not client.is_logged_in():
+        raise HTTPException(status_code=401, detail="未登录")
+    settings = load_settings()
+    try:
+        cap = client.capacity()
+        summary = cap.get("capacity_summary") or {}
+        total_capacity = summary.get("sum_capacity") or 0
+        scanned = scan_root(client, settings.safe_dirs)
+        plan = build_cleanup_plan(
+            scanned["items"],
+            safe_names=settings.safe_dirs,
+            total_capacity=total_capacity,
+            total_used=scanned["total_used"],
+            keep_free=int(settings.keep_free_gb * 1024 * 1024 * 1024),
+        )
+    except QuarkError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {
+        "capacity": cap,
+        "items": scanned["items"],
+        "total_used": scanned["total_used"],
+        "plan": plan,
+        "settings": settings.model_dump(),
+    }
+
+
+@app.post("/api/drive/cleanup")
+def drive_cleanup(req: CleanupRequest) -> dict[str, Any]:
+    if not client.is_logged_in():
+        raise HTTPException(status_code=401, detail="未登录")
+    settings = load_settings()
+    try:
+        cap = client.capacity()
+        summary = cap.get("capacity_summary") or {}
+        total_capacity = summary.get("sum_capacity") or 0
+        scanned = scan_root(client, settings.safe_dirs)
+        plan = build_cleanup_plan(
+            scanned["items"],
+            safe_names=settings.safe_dirs,
+            total_capacity=total_capacity,
+            total_used=scanned["total_used"],
+            keep_free=int(settings.keep_free_gb * 1024 * 1024 * 1024),
+        )
+    except QuarkError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if plan["needed"] <= 0:
+        return {"ok": True, "skipped": "空间充足，无需清理", "plan": plan, "result": None}
+    if not req.confirm:
+        raise HTTPException(status_code=400, detail="请先确认清理计划（confirm=true）")
+    try:
+        result = execute_cleanup(client, plan["deletions"])
+    except QuarkError as exc:
+        raise HTTPException(status_code=400, detail=f"清理失败: {exc}") from exc
+    return {"ok": True, "plan": plan, "result": result}
+
+
+@app.get("/api/settings")
+def get_settings() -> dict[str, Any]:
+    return load_settings().model_dump()
+
+
+@app.post("/api/settings")
+def post_settings(req: SettingsRequest) -> dict[str, Any]:
+    settings = load_settings()
+    if req.safe_dirs is not None:
+        settings.safe_dirs = [s.strip() for s in req.safe_dirs if s.strip()]
+    if req.keep_free_gb is not None:
+        settings.keep_free_gb = max(0.0, req.keep_free_gb)
+    if req.auto_clean is not None:
+        settings.auto_clean = req.auto_clean
+    save_settings(settings)
+    return settings.model_dump()
+
+
+@app.on_event("shutdown")
+def shutdown() -> None:
+    streams.close()
+    client.http.close()

@@ -1,0 +1,321 @@
+"""Quark share HTTP Range proxy used by browser media players.
+
+The browser never receives Quark's signed URL or Cookie.  Each request is
+authenticated by the local Quark client, forwarded with the requested Range,
+and exposed as a same-origin response with the headers Chrome expects.
+"""
+
+from __future__ import annotations
+
+import mimetypes
+import re
+import threading
+import urllib.parse
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Iterator
+
+import httpx
+
+from .quark import QuarkClient, QuarkError
+
+
+RANGE_PATTERN = re.compile(r"^bytes=(\d*)-(\d*)$")
+
+
+class StreamAuthRequired(QuarkError):
+    """The persisted Quark login is no longer usable."""
+
+
+class RangeNotSatisfiable(QuarkError):
+    """The browser requested a byte range outside the file."""
+
+
+@dataclass(frozen=True)
+class ByteRange:
+    start: int
+    end: int
+    total: int
+
+    @property
+    def length(self) -> int:
+        return self.end - self.start + 1
+
+
+@dataclass
+class StreamLease:
+    response: httpx.Response
+    iterator: Iterator[bytes]
+    status_code: int
+    headers: dict[str, str]
+    cleanup: Any
+
+
+def parse_range(value: str | None, total: int) -> ByteRange | None:
+    """Parse Chrome's single-range form and reject multipart requests."""
+    if not value:
+        return None
+    if "," in value:
+        raise RangeNotSatisfiable("暂不支持 multipart Range 请求")
+    match = RANGE_PATTERN.match(value.strip())
+    if not match:
+        raise RangeNotSatisfiable("无法解析 Range 请求")
+    raw_start, raw_end = match.groups()
+    if not raw_start and not raw_end:
+        raise RangeNotSatisfiable("空 Range 请求")
+    if not total:
+        raise RangeNotSatisfiable("文件大小未知，无法处理 Range 请求")
+    if raw_start:
+        start = int(raw_start)
+        if start >= total:
+            raise RangeNotSatisfiable("Range 起点超出文件大小")
+        end = int(raw_end) if raw_end else total - 1
+        end = min(end, total - 1)
+        if end < start:
+            raise RangeNotSatisfiable("Range 终点小于起点")
+        return ByteRange(start, end, total)
+
+    suffix_length = int(raw_end)
+    if suffix_length <= 0:
+        raise RangeNotSatisfiable("Range 后缀长度无效")
+    length = min(suffix_length, total)
+    return ByteRange(total - length, total - 1, total)
+
+
+def _iter_skip_limit(chunks: Iterator[bytes], skip: int, limit: int) -> Iterator[bytes]:
+    """Discard an upstream prefix and never expose bytes beyond the client range."""
+    remaining_skip = max(0, skip)
+    remaining = max(0, limit)
+    for chunk in chunks:
+        if not chunk or remaining <= 0:
+            break
+        if remaining_skip:
+            skipped = min(remaining_skip, len(chunk))
+            remaining_skip -= skipped
+            chunk = chunk[skipped:]
+        if not chunk:
+            continue
+        output = chunk[:remaining]
+        if output:
+            yield output
+            remaining -= len(output)
+        if remaining <= 0:
+            break
+    if remaining_skip > 0:
+        raise QuarkError("上游 Range 响应缺少请求起点")
+    if remaining > 0:
+        raise QuarkError("上游 Range 响应提前结束")
+
+
+def _content_range_start(value: str | None) -> int:
+    if not value:
+        return 0
+    match = re.match(r"bytes (\d+)-(\d+)/(\d+|\*)", value)
+    return int(match.group(1)) if match else 0
+
+
+class StreamManager:
+    """Open browser-compatible streams while keeping Quark credentials server-side."""
+
+    def __init__(self, client: QuarkClient):
+        self.client = client
+        self._auth_lock = threading.RLock()
+        self._temp_lock = threading.Lock()
+        self._temp_folder_id: str | None = None
+        self._temp_files: set[str] = set()
+
+    @staticmethod
+    def _is_auth_error(exc: Exception) -> bool:
+        message = str(exc).lower()
+        return any(term in message for term in ("auth", "login", "登录", "鉴权", "认证", "授权", "未登录", "cookie", "401", "403"))
+
+    def _remember_temp_folder(self) -> str:
+        with self._temp_lock:
+            if self._temp_folder_id is None:
+                self._temp_folder_id = self.client.create_folder("quark-stream-cache")
+            return self._temp_folder_id
+
+    def _source(self, item: dict[str, Any], share: dict[str, Any]) -> tuple[str, str, str | None]:
+        """Get a signed URL, falling back to a short-lived personal-drive copy."""
+        with self._auth_lock:
+            last_error: QuarkError | None = None
+            for attempt in range(3):
+                try:
+                    self.client.ensure_puus(force=attempt > 0)
+                    url, cookie = self.client.get_download_url(
+                        item["fid"],
+                        pwd_id=share["pwd_id"],
+                        stoken=share["stoken"],
+                        share_fid_token=item.get("share_fid_token", ""),
+                    )
+                    return url, cookie, None
+                except QuarkError as exc:
+                    last_error = exc
+                    message = str(exc).lower()
+                    if exc.code == 23018 or "size limit" in message:
+                        break
+                    if "stoken" in message or "share token" in message:
+                        try:
+                            share["stoken"] = self.client.get_stoken(share["pwd_id"], share.get("passcode", ""))
+                        except QuarkError as token_exc:
+                            last_error = token_exc
+                            break
+                        continue
+                    if self._is_auth_error(exc):
+                        if attempt == 0:
+                            continue
+                        try:
+                            self.client.account_info()
+                        except QuarkError as auth_exc:
+                            raise StreamAuthRequired(str(auth_exc), code=auth_exc.code) from auth_exc
+                        continue
+                    break
+
+            if last_error is None:
+                raise StreamAuthRequired("无法获取夸克流媒体直链")
+            if self._is_auth_error(last_error) and last_error.code != 23018 and "size limit" not in str(last_error).lower():
+                raise StreamAuthRequired(str(last_error), code=last_error.code) from last_error
+            if not share.get("pwd_id") or not share.get("stoken"):
+                raise last_error
+            try:
+                folder = self._remember_temp_folder()
+                saved = self.client.save_share_item(
+                    share["pwd_id"],
+                    share["stoken"],
+                    item,
+                    folder,
+                )
+                url, cookie = self.client.get_personal_url(saved["fid"])
+                with self._temp_lock:
+                    self._temp_files.add(saved["fid"])
+                return url, cookie, saved["fid"]
+            except QuarkError as fallback_exc:
+                if self._is_auth_error(fallback_exc):
+                    raise StreamAuthRequired(str(fallback_exc), code=fallback_exc.code) from fallback_exc
+                raise
+
+    def _send(self, url: str, cookie: str, range_header: str | None) -> httpx.Response:
+        headers = {
+            "Accept": "*/*",
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/139 Safari/537.36",
+            "Referer": "https://pan.quark.cn/",
+            "Origin": "https://pan.quark.cn",
+            "Cookie": cookie,
+        }
+        if range_header:
+            headers["Range"] = range_header
+        request = self.client.http.build_request("GET", url, headers=headers)
+        return self.client.http.send(request, stream=True)
+
+    def _refresh_after_403(
+        self,
+        item: dict[str, Any],
+        share: dict[str, Any],
+        range_header: str | None,
+        previous_temp_fid: str | None,
+    ) -> tuple[httpx.Response, str | None]:
+        with self._auth_lock:
+            try:
+                self.client.ensure_puus(force=True)
+                url, cookie, temp_fid = self._source(item, share)
+            except StreamAuthRequired:
+                raise
+            except QuarkError as exc:
+                if self._is_auth_error(exc):
+                    raise StreamAuthRequired(str(exc), code=exc.code) from exc
+                raise
+        if previous_temp_fid and previous_temp_fid != temp_fid:
+            self._cleanup_file(previous_temp_fid)
+        return self._send(url, cookie, range_header), temp_fid
+
+    def open(self, item: dict[str, Any], share: dict[str, Any], range_header: str | None) -> StreamLease:
+        total = int(item.get("size") or 0)
+        requested = parse_range(range_header, total)
+        url, cookie, temp_fid = self._source(item, share)
+        response = self._send(url, cookie, range_header)
+        if response.status_code in (401, 403):
+            response.close()
+            response, refreshed_temp_fid = self._refresh_after_403(item, share, range_header, temp_fid)
+            temp_fid = refreshed_temp_fid
+        if response.status_code >= 400:
+            status = response.status_code
+            body = response.read().decode("utf-8", errors="replace")[:240]
+            response.close()
+            if status in (401, 403):
+                raise StreamAuthRequired(f"上游鉴权失败: HTTP {status}", code=status)
+            raise QuarkError(f"上游流媒体请求失败: HTTP {status} {body}", code=status)
+
+        upstream_start = _content_range_start(response.headers.get("content-range"))
+        if requested:
+            skip = requested.start - upstream_start if response.status_code == 206 else requested.start
+            if skip < 0:
+                response.close()
+                self._cleanup_file(temp_fid)
+                raise QuarkError("上游 Range 起点超前，无法安全转发")
+            iterator = _iter_skip_limit(response.iter_bytes(), skip, requested.length)
+            headers = {
+                "Content-Length": str(requested.length),
+                "Content-Range": f"bytes {requested.start}-{requested.end}/{requested.total}",
+                "Accept-Ranges": "bytes",
+            }
+            status_code = 206
+        else:
+            iterator = response.iter_bytes()
+            headers = {
+                "Content-Length": response.headers.get("content-length", str(total)),
+                "Accept-Ranges": "bytes",
+            }
+            status_code = response.status_code
+
+        name = str(item.get("name") or "media.bin")
+        content_type = mimetypes.guess_type(name)[0] or "application/octet-stream"
+        headers["Content-Type"] = content_type
+        headers["Content-Disposition"] = f"inline; filename*=UTF-8''{urllib.parse.quote(name)}"
+        headers["Cache-Control"] = "private, no-store"
+
+        finished = False
+
+        def cleanup() -> None:
+            nonlocal finished
+            if finished:
+                return
+            finished = True
+            response.close()
+            self._cleanup_file(temp_fid)
+
+        def body() -> Iterator[bytes]:
+            try:
+                yield from iterator
+            finally:
+                cleanup()
+
+        return StreamLease(response, body(), status_code, headers, cleanup)
+
+    def _cleanup_file(self, fid: str | None) -> None:
+        if not fid:
+            return
+        with self._temp_lock:
+            if fid not in self._temp_files:
+                return
+            self._temp_files.discard(fid)
+        try:
+            self.client.delete_files([fid])
+        except QuarkError:
+            pass
+
+    def close(self) -> None:
+        with self._temp_lock:
+            files = list(self._temp_files)
+            folder = self._temp_folder_id
+            self._temp_files.clear()
+            self._temp_folder_id = None
+        for fid in files:
+            try:
+                self.client.delete_files([fid])
+            except QuarkError:
+                pass
+        if folder:
+            try:
+                self.client.delete_files([folder])
+            except QuarkError:
+                pass
