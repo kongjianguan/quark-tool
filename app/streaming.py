@@ -21,6 +21,22 @@ from .quark import QuarkClient, QuarkError
 
 
 RANGE_PATTERN = re.compile(r"^bytes=(\d*)-(\d*)$")
+MEDIA_TYPES = {
+    ".mkv": "video/x-matroska",
+    ".mp4": "video/mp4",
+    ".m4v": "video/mp4",
+    ".webm": "video/webm",
+    ".mov": "video/quicktime",
+    ".ts": "video/mp2t",
+    ".mp3": "audio/mpeg",
+    ".flac": "audio/flac",
+    ".m4a": "audio/mp4",
+    ".wav": "audio/wav",
+    ".ogg": "audio/ogg",
+    ".ass": "text/plain; charset=utf-8",
+    ".srt": "text/plain; charset=utf-8",
+    ".vtt": "text/vtt; charset=utf-8",
+}
 
 
 class StreamAuthRequired(QuarkError):
@@ -268,7 +284,8 @@ class StreamManager:
             status_code = response.status_code
 
         name = str(item.get("name") or "media.bin")
-        content_type = mimetypes.guess_type(name)[0] or "application/octet-stream"
+        suffix = Path(name).suffix.lower()
+        content_type = MEDIA_TYPES.get(suffix) or mimetypes.guess_type(name)[0] or "application/octet-stream"
         headers["Content-Type"] = content_type
         headers["Content-Disposition"] = f"inline; filename*=UTF-8''{urllib.parse.quote(name)}"
         headers["Cache-Control"] = "private, no-store"
