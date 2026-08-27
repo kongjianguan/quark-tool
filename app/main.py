@@ -39,6 +39,7 @@ app.add_middleware(
         "http://localhost",
         "https://localhost",
     ],
+    allow_origin_regex=r"^(?:tauri://localhost|https?://(?:tauri\.localhost|localhost|127\.0\.0\.1)(?::\d+)?)$",
     allow_methods=["*"],
     allow_headers=["*"],
 )
