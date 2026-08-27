@@ -153,9 +153,12 @@ button:focus-visible, input:focus-visible, video:focus-visible { outline: 3px so
 .file-name-cell.file-field { min-width: 0; }
 .file-name-cell.file-field:hover .file-name { color: var(--accent); }
 .file-row:focus-visible { outline: 3px solid color-mix(in srgb, var(--accent) 35%, transparent); outline-offset: 1px; border-color: color-mix(in srgb, var(--accent) 38%, var(--line)); }
+.view-actions .subtle-button[data-sort-direction] { border-color: color-mix(in srgb, var(--accent) 42%, var(--line)); color: var(--accent); background: var(--accent-soft); }
 
 @media (max-width: 720px) {
   .file-pane { padding: 15px 12px; }
   .file-list-head, .file-row { grid-template-columns: minmax(0, 1fr) 55px 40px; }
   .file-field { padding-left: 5px; padding-right: 5px; }
+  .file-heading .view-actions { display: flex; }
+  .file-heading .view-actions > .subtle-button:not(#sortNameBtn) { display: none; }
 }

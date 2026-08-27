@@ -12,6 +12,7 @@ const state = {
   folderParents: new Map(),
   folderMeta: new Map(),
   selected: new Map(),
+  sortNameDirection: "asc",
   loginPoll: null,
   jobsTimer: null,
   toastTimer: null,
@@ -53,6 +54,14 @@ function sortItems(items) {
   return [...(items || [])].sort((left, right) => {
     if (Boolean(left.is_dir) !== Boolean(right.is_dir)) return left.is_dir ? -1 : 1;
     return String(left.name || "").localeCompare(String(right.name || ""), "zh-CN", { numeric: true, sensitivity: "base" });
+  });
+}
+
+function sortVisibleItems(items) {
+  const direction = state.sortNameDirection === "desc" ? -1 : 1;
+  return [...(items || [])].sort((left, right) => {
+    if (Boolean(left.is_dir) !== Boolean(right.is_dir)) return left.is_dir ? -1 : 1;
+    return direction * String(left.name || "").localeCompare(String(right.name || ""), "zh-CN", { numeric: true, sensitivity: "base" });
   });
 }
 
@@ -209,7 +218,8 @@ function renderBreadcrumb() {
 
 function filteredItems() {
   const needle = $("fileSearch").value.trim().toLowerCase();
-  return needle ? state.currentItems.filter((item) => item.name.toLowerCase().includes(needle)) : state.currentItems;
+  const visible = needle ? state.currentItems.filter((item) => item.name.toLowerCase().includes(needle)) : state.currentItems;
+  return sortVisibleItems(visible);
 }
 
 function renderFileList(items = state.currentItems) {
@@ -217,7 +227,7 @@ function renderFileList(items = state.currentItems) {
   list.innerHTML = "";
   $("currentFolderName").textContent = state.currentFolder.name;
   $("currentType").textContent = state.currentFolder.fid === "0" ? "SHARE" : "FOLDER";
-  const visible = items.filter((item) => !$("fileSearch").value.trim() || item.name.toLowerCase().includes($("fileSearch").value.trim().toLowerCase()));
+  const visible = sortVisibleItems(items).filter((item) => !$("fileSearch").value.trim() || item.name.toLowerCase().includes($("fileSearch").value.trim().toLowerCase()));
   $("filesHint").classList.toggle("hidden", visible.length > 0);
   for (const item of visible) {
     const row = document.createElement("div");
@@ -248,6 +258,16 @@ function renderFileList(items = state.currentItems) {
   }
 }
 
+function updateSortControl() {
+  const ascending = state.sortNameDirection === "asc";
+  const direction = ascending ? "升序" : "降序";
+  const nextDirection = ascending ? "降序" : "升序";
+  $("sortNameBtn").dataset.sortDirection = state.sortNameDirection;
+  $("sortNameBtn").setAttribute("aria-label", `按名称${direction}排列，点击切换为${nextDirection}`);
+  $("sortNameIndicator").textContent = ascending ? "↑" : "↓";
+  $("sortNameBtn").title = `按名称${direction}排列`;
+}
+
 function updateSelection() {
   const count = state.selected.size;
   $("selCount").textContent = `${count} 项已选`;
@@ -264,6 +284,11 @@ function openItem(item) {
 }
 
 $("fileSearch").addEventListener("input", () => renderFileList());
+$("sortNameBtn").addEventListener("click", () => {
+  state.sortNameDirection = state.sortNameDirection === "asc" ? "desc" : "asc";
+  updateSortControl();
+  renderFileList();
+});
 $("selectAllBtn").addEventListener("click", () => {
   for (const item of filteredItems()) if (!item.is_dir) state.selected.set(item.fid, item);
   renderFileList();
@@ -366,5 +391,6 @@ function applyTheme(theme) {
 $("themeBtn").addEventListener("click", () => applyTheme(document.documentElement.dataset.theme === "dark" ? "light" : "dark"));
 
 $("shareUrl").value = shareUrlDefault;
+updateSortControl();
 applyTheme(localStorage.getItem("quark-flow-theme") || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light"));
 refreshAccount().then(() => { if (state.loggedIn) renderJobs(); });
