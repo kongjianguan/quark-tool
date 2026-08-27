@@ -7,13 +7,16 @@ English | [中文](local-development.zh.md)
 ```sh
 cd /Users/he/workspace/git_repo/quark-tool
 ./run.sh
+# Stop the server with Ctrl-C after dependencies are installed.
+npm install
+npm run tauri dev
 ```
 
-Open `http://127.0.0.1:8321`. `run.sh` creates a local `.venv` and installs the dependencies from `requirements.txt`.
+Run `./run.sh` once to create `.venv` and install Python dependencies, then stop that server before starting Tauri. The Tauri shell starts the local FastAPI service. For API-only debugging, keep `./run.sh` running and use `http://127.0.0.1:8321`.
 
 ## Verify the streaming protocol
 
-After logging in and opening a share, Chrome DevTools Network should show requests to `/api/share/stream/{fid}`. The first request may be `HEAD` or `GET`; dragging the progress bar should produce a `206` response containing `Content-Range` and `Accept-Ranges: bytes`.
+After logging in and opening a share, mpv should request `/api/share/stream/{fid}`. The first request may be `HEAD` or `GET`; seeking should produce a `206` response containing `Content-Range` and `Accept-Ranges: bytes`.
 
 A small subtitle file is useful for an API smoke test without a long media transfer:
 

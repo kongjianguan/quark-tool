@@ -6,7 +6,7 @@
 
 | 页面 | 负责内容 |
 |---|---|
-| [流媒体](streaming.zh.md) | 浏览器兼容的 Quark 分享 Range 代理、签名 URL 刷新和临时个人盘兜底。 |
+| [流媒体](streaming.zh.md) | 兼容 mpv 的 Quark 分享 Range 代理、签名 URL 刷新和临时个人盘兜底。 |
 
 ## 每个子系统一页
 

@@ -10,9 +10,9 @@ The tool needs to browse a hierarchical Quark share and play media in Chrome wit
 
 ## Decision
 
-The application keeps the existing local FastAPI service and exposes `/api/share/stream/{fid}` as a same-origin HTTP Range proxy. The server stores the current share metadata, obtains signed URLs with `QuarkClient`, refreshes `__puus` and the share token when necessary, and keeps the Cookie snapshot server-side. The proxy emits browser-compatible `HEAD`, `206`, `Content-Length`, `Content-Range`, and `Accept-Ranges` responses and fails closed when an upstream range cannot be mapped safely.
+The application keeps the existing local FastAPI service and exposes `/api/share/stream/{fid}` as a local HTTP Range proxy. The server stores the current share metadata, obtains signed URLs with `QuarkClient`, refreshes `__puus` and the share token when necessary, and keeps the Cookie snapshot server-side. The proxy emits `HEAD`, `206`, `Content-Length`, `Content-Range`, and `Accept-Ranges` responses for mpv and other compatible clients, and fails closed when an upstream range cannot be mapped safely.
 
-The browser UI uses a Miuix-inspired full-width file-manager layout: a compact top bar, share input, breadcrumb navigation, and a file list. The directory tree and embedded player cards are intentionally omitted to give the filename column the available width. Directories are sorted before files by name, and the “名称排序” control toggles ascending or descending order for the current view, search results, and selection. Clicking a directory navigates in the current tab; clicking a file opens the same-origin stream in a new tab. Every visible file field has independent hover feedback, and long names retain a native full-name tooltip. The visual system uses MiSans-first typography, restrained surfaces, orange action color, rounded cards, light/dark themes, keyboard focus states, and reduced-motion support. No runtime UI framework is required for the current single-page surface.
+The file-manager UI remains a Miuix-inspired full-width static HTML/CSS/JavaScript surface. The directory tree and embedded player cards are intentionally omitted to give the filename column the available width. Directories are sorted before files by name, and the “名称排序” control toggles ascending or descending order for the current view, search results, and selection. In the Tauri desktop shell, clicking a directory navigates in the current window and clicking a media file invokes the Rust mpv session; the browser-only debug page does not open a media tab. Every visible file field has independent hover feedback, and long names retain a native full-name tooltip. The visual system uses MiSans-first typography, restrained surfaces, orange action color, rounded cards, light/dark themes, keyboard focus states, and reduced-motion support. No runtime UI framework is required for the current single-page surface.
 
 ## Alternatives considered
 
@@ -24,16 +24,17 @@ The browser UI uses a Miuix-inspired full-width file-manager layout: a compact t
 
 ## Consequences
 
-Chrome can play or seek files supported by its codecs without first downloading the complete file. The proxy can fall back to a temporary personal-drive copy when Quark rejects direct share downloads for size reasons, which consumes temporary Quark storage and may add startup latency. The current share context and temporary-folder state are process-local and intended for one local user.
+mpv can play or seek files without first downloading the complete file. The proxy can fall back to a temporary personal-drive copy when Quark rejects direct share downloads for size reasons, which consumes temporary Quark storage and may add startup latency. The current share context and temporary-folder state are process-local and intended for one local user.
 
-The file-manager UI currently loads directory metadata as the user navigates with rows and breadcrumbs; it does not persist a full share index. MKV/H.265/FLAC playback remains subject to Chrome codec support and requires a separate `ffmpeg` transcoding layer when unsupported.
+The file-manager UI currently loads directory metadata as the user navigates with rows and breadcrumbs; it does not persist a full share index. Desktop playback delegates container, codec, and subtitle handling to mpv without a transcoding layer.
 
 ## Testing
 
-The stream endpoint is verified with a logged-in share context, a `HEAD` request, and a `Range: bytes=...` request that returns an exact-length `206` body and `Content-Range`. The browser file manager is checked for the absence of the tree/player cards, the new-tab file action, and the name-sort toggle with directory-first ordering. JavaScript syntax is checked with `node --check`, and Python modules are parsed with `ast.parse`.
+The stream endpoint is verified with a logged-in share context, a `HEAD` request, and a `Range: bytes=...` request that returns an exact-length `206` body and `Content-Range`. The file manager is checked for the absence of the tree/player cards, the mpv desktop action, and the name-sort toggle with directory-first ordering. JavaScript syntax is checked with `node --check`, and Python modules are parsed with `ast.parse`.
 
 ## Related
 
 - [Architecture reference](../../../../docs/architecture.md)
 - [Streaming subsystem reference](../../../../docs/subsystems/streaming.md)
 - [Browser playback guide](../../../../docs/user/guide/streaming.md)
+- [mpv desktop playback decision](2026-08-27-mpv-native-playback.md)

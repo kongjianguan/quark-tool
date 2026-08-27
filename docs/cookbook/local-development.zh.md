@@ -7,13 +7,16 @@
 ```sh
 cd /Users/he/workspace/git_repo/quark-tool
 ./run.sh
+# 依赖安装完成后按 Ctrl-C 停止服务。
+npm install
+npm run tauri dev
 ```
 
-打开 `http://127.0.0.1:8321`。`run.sh` 会创建本地 `.venv` 并安装 `requirements.txt` 中的依赖。
+先运行一次 `./run.sh` 创建 `.venv` 并安装 Python 依赖，再停止该服务后启动 Tauri。Tauri 桌面壳会自动启动本地 FastAPI 服务。只调试 API 时保持 `./run.sh` 运行并使用 `http://127.0.0.1:8321`。
 
 ## 验证流媒体协议
 
-登录并打开分享后，浏览器开发者工具的 Network 面板应能看到对 `/api/share/stream/{fid}` 的请求。首次请求可以是 `HEAD` 或 `GET`；拖动进度条时应出现 `206` 响应，并包含 `Content-Range` 与 `Accept-Ranges: bytes`。
+登录并打开分享后，mpv 应向 `/api/share/stream/{fid}` 发起请求。首次请求可以是 `HEAD` 或 `GET`；拖动进度条时应出现 `206` 响应，并包含 `Content-Range` 与 `Accept-Ranges: bytes`。
 
 小型字幕文件可用于不触发长时间媒体传输的接口冒烟测试：
 

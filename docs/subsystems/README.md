@@ -7,7 +7,7 @@ This directory describes real subsystems and the contracts that connect them. It
 
 | Page | Owns |
 |---|---|
-| [Streaming](streaming.md) | Browser-compatible Quark share Range proxy, signed URL refresh, and temporary-drive fallback. |
+| [Streaming](streaming.md) | mpv-compatible Quark share Range proxy, signed URL refresh, and temporary-drive fallback. |
 
 ## One page per subsystem
 
