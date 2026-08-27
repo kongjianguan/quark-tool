@@ -11,7 +11,7 @@ pnpm install
 pnpm tauri dev
 ```
 
-启动时 Rust 会优先复用 `127.0.0.1:8321` 上已有的服务；端口空闲时使用仓库 `.venv` 启动 `uvicorn app.main:app`。可用 `QUARK_TOOL_ROOT` 指定仓库路径，用 `QUARK_MPV_PATH` 指定 mpv 可执行文件。
+启动时 Rust 会优先复用 `127.0.0.1:8321` 上已有的服务；端口空闲时使用仓库 `.venv` 启动 `uvicorn app.main:app`。FastAPI 会直接读取仓库 `data/cookies.json` 中的已有会话，Cookie 不复制到 Tauri WebView 或 mpv；会话有效时前端跳过扫码，失效后才需要重新登录。可用 `QUARK_TOOL_ROOT` 指定仓库路径，用 `QUARK_MPV_PATH` 指定 mpv 可执行文件。
 
 ## 播放边界
 
