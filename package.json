@@ -1,0 +1,12 @@
+{
+  "name": "quark-flow",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Quark Flow desktop application",
+  "scripts": {
+    "tauri": "tauri"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.11.4"
+  }
+}

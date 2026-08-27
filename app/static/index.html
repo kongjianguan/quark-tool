@@ -4,8 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#f7f8fa">
-  <title>Quark Flow · 分享流媒体文件管理器</title>
-  <link rel="stylesheet" href="/static/style.css">
+  <title>Quark Flow · mpv 分享流媒体文件管理器</title>
+  <link rel="stylesheet" href="/style.css">
 </head>
 <body>
   <div class="app-shell">
@@ -14,7 +14,7 @@
         <div class="brand-mark" aria-hidden="true"><span></span><span></span><span></span></div>
         <div>
           <div class="brand-name">Quark Flow</div>
-          <div class="brand-subtitle">分享链接 · 流媒体文件管理器</div>
+          <div class="brand-subtitle">分享链接 · mpv 流媒体文件管理器</div>
         </div>
       </div>
       <div class="top-actions">
@@ -29,9 +29,9 @@
         <div class="welcome-copy">
           <div class="eyebrow">PRIVATE MEDIA SPACE</div>
           <h1>把分享链接变成<br><em>可浏览、可播放</em>的文件空间</h1>
-          <p>在工具内完成登录，签名过期时自动续期。视频仍由夸克提供，浏览器只拿到当前播放所需的 Range 数据。</p>
+          <p>在工具内完成登录，签名过期时自动续期。点击媒体文件后交给本机 mpv，字幕和播放控制由标准播放器处理。</p>
           <button id="loginBtn" class="accent-button" type="button"><span class="button-icon">⌁</span>扫码登录夸克</button>
-          <p id="loginHint" class="inline-hint">Cookie 只保存在本机，不会显示给播放器。</p>
+          <p id="loginHint" class="inline-hint">Cookie 只保存在本机，不会显示给 mpv。</p>
         </div>
         <div class="login-art" aria-hidden="true">
           <div class="art-orbit orbit-one"></div>
@@ -99,6 +99,6 @@
     </main>
   </div>
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
-  <script src="/static/app.js"></script>
+  <script src="/app.js"></script>
 </body>
 </html>

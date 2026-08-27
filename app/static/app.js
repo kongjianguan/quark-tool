@@ -1,6 +1,8 @@
 "use strict";
 
 const $ = (id) => document.getElementById(id);
+const tauriInvoke = window.__TAURI__?.core?.invoke;
+let apiBase = "";
 const state = {
   loggedIn: false,
   pwdId: "",
@@ -41,7 +43,7 @@ function fileKind(item) {
   if (/\.(mkv|mp4|webm|mov|avi|m4v|ts)$/.test(name)) return "video";
   if (/\.(mp3|flac|m4a|wav|ogg)$/.test(name)) return "audio";
   if (/\.(jpg|jpeg|png|webp|gif|avif)$/.test(name)) return "image";
-  if (/\.(ass|srt|vtt|txt|md)$/.test(name)) return "text";
+  if (/\.(ass|ssa|srt|vtt|txt|md)$/.test(name)) return "text";
   return "file";
 }
 
@@ -70,7 +72,8 @@ function escapeHtml(value) {
 }
 
 async function api(path, options = {}) {
-  const response = await fetch(path, { headers: { "Content-Type": "application/json", ...(options.headers || {}) }, ...options });
+  const url = /^https?:\/\//i.test(path) ? path : `${apiBase}${path}`;
+  const response = await fetch(url, { headers: { "Content-Type": "application/json", ...(options.headers || {}) }, ...options });
   const data = await response.json().catch(() => ({}));
   if (!response.ok) {
     const error = new Error(data.detail || `HTTP ${response.status}`);
@@ -132,7 +135,7 @@ $("loginBtn").addEventListener("click", async () => {
         if (result.status === "ok") {
           closeQr();
           await refreshAccount();
-          toast("登录成功，分享链接可以开始播放了", "success");
+          toast("登录成功，分享链接可以交给 mpv 播放了", "success");
         } else if (result.status === "failed") {
           $("qrStatus").textContent = "二维码已失效，请重新获取";
           clearInterval(state.loginPoll);
@@ -222,6 +225,24 @@ function filteredItems() {
   return sortVisibleItems(visible);
 }
 
+function isSubtitle(item) {
+  const extension = String(item?.name || "").split(".").pop()?.toLowerCase();
+  return !item?.is_dir && ["ass", "ssa", "srt", "vtt"].includes(extension);
+}
+
+function subtitleFidsFor(item) {
+  const name = String(item?.name || "");
+  const stem = name.replace(/\.[^.]+$/, "").toLowerCase();
+  if (!stem) return [];
+  return state.currentItems
+    .filter((candidate) => {
+      if (!isSubtitle(candidate)) return false;
+      const subtitleStem = String(candidate.name || "").replace(/\.[^.]+$/, "").toLowerCase();
+      return subtitleStem === stem || subtitleStem.startsWith(`${stem}.`) || stem.startsWith(`${subtitleStem}.`);
+    })
+    .map((candidate) => candidate.fid);
+}
+
 function renderFileList(items = state.currentItems) {
   const list = $("fileList");
   list.innerHTML = "";
@@ -233,7 +254,7 @@ function renderFileList(items = state.currentItems) {
     const row = document.createElement("div");
     row.className = `file-row ${item.is_dir ? "is-folder" : ""} ${state.selected.has(item.fid) ? "selected" : ""}`;
     row.tabIndex = 0;
-    row.setAttribute("aria-label", `${item.is_dir ? "打开目录" : "打开文件"}：${item.name}`);
+    row.setAttribute("aria-label", `${item.is_dir ? "打开目录" : "交给 mpv 播放"}：${item.name}`);
     const check = item.is_dir ? "" : `<input class="file-check" type="checkbox" ${state.selected.has(item.fid) ? "checked" : ""} aria-label="选择 ${escapeHtml(item.name)}">`;
     const encodedName = escapeHtml(item.name);
     row.innerHTML = `<div class="file-name-cell file-field" title="${encodedName}"><span class="row-check">${check}</span><span class="file-icon kind-${fileKind(item)}">${iconFor(item)}</span><span class="file-name" title="${encodedName}" data-tooltip="${encodedName}">${encodedName}</span></div><span class="file-size file-field" title="${item.is_dir ? "目录" : fmtSize(item.size)}">${item.is_dir ? "目录" : fmtSize(item.size)}</span><span class="file-date file-field" title="${fmtDate(item.updated_at)}">${fmtDate(item.updated_at)}</span>`;
@@ -279,8 +300,21 @@ function openItem(item) {
     loadFolder(item.fid, item.name, state.currentFolder.fid).catch((error) => toast(`目录读取失败：${error.message}`, "error"));
     return;
   }
-  const child = window.open(`/api/share/stream/${encodeURIComponent(item.fid)}`, "_blank");
-  if (child === null) toast("浏览器阻止了新标签页，请允许本地应用打开弹窗", "error");
+  if (typeof tauriInvoke !== "function") {
+    toast("请从 Quark Flow 桌面应用打开媒体文件", "error");
+    return;
+  }
+  if (!["video", "audio", "image"].includes(fileKind(item))) {
+    toast("该文件不是可交给 mpv 播放的媒体文件");
+    return;
+  }
+  tauriInvoke("mpv_play", {
+    request: {
+      fid: item.fid,
+      subtitle_fids: fileKind(item) === "video" ? subtitleFidsFor(item) : [],
+      title: item.name,
+    },
+  }).then(() => toast("已交给 mpv 播放", "success")).catch((error) => toast(`mpv 启动失败：${error}`, "error"));
 }
 
 $("fileSearch").addEventListener("input", () => renderFileList());
@@ -388,9 +422,18 @@ function applyTheme(theme) {
   localStorage.setItem("quark-flow-theme", theme);
 }
 
+async function initializeRuntime() {
+  if (typeof tauriInvoke !== "function") return;
+  try {
+    apiBase = await tauriInvoke("backend_url_command");
+  } catch (error) {
+    toast(`桌面服务启动失败：${error}`, "error");
+  }
+}
+
 $("themeBtn").addEventListener("click", () => applyTheme(document.documentElement.dataset.theme === "dark" ? "light" : "dark"));
 
 $("shareUrl").value = shareUrlDefault;
 updateSortControl();
 applyTheme(localStorage.getItem("quark-flow-theme") || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light"));
-refreshAccount().then(() => { if (state.loggedIn) renderJobs(); });
+initializeRuntime().then(() => refreshAccount().then(() => { if (state.loggedIn) renderJobs(); }));

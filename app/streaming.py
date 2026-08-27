@@ -1,8 +1,8 @@
-"""Quark share HTTP Range proxy used by browser media players.
+"""Quark share HTTP Range proxy used by desktop media players.
 
-The browser never receives Quark's signed URL or Cookie.  Each request is
+The media player never receives Quark's signed URL or Cookie.  Each request is
 authenticated by the local Quark client, forwarded with the requested Range,
-and exposed as a same-origin response with the headers Chrome expects.
+and exposed as a local response with the headers mpv expects.
 """
 
 from __future__ import annotations
@@ -34,6 +34,7 @@ MEDIA_TYPES = {
     ".wav": "audio/wav",
     ".ogg": "audio/ogg",
     ".ass": "text/plain; charset=utf-8",
+    ".ssa": "text/plain; charset=utf-8",
     ".srt": "text/plain; charset=utf-8",
     ".vtt": "text/vtt; charset=utf-8",
 }
@@ -44,7 +45,7 @@ class StreamAuthRequired(QuarkError):
 
 
 class RangeNotSatisfiable(QuarkError):
-    """The browser requested a byte range outside the file."""
+    """The media client requested a byte range outside the file."""
 
 
 @dataclass(frozen=True)
@@ -68,7 +69,7 @@ class StreamLease:
 
 
 def parse_range(value: str | None, total: int) -> ByteRange | None:
-    """Parse Chrome's single-range form and reject multipart requests."""
+    """Parse mpv's single-range form and reject multipart requests."""
     if not value:
         return None
     if "," in value:
@@ -131,7 +132,7 @@ def _content_range_start(value: str | None) -> int:
 
 
 class StreamManager:
-    """Open browser-compatible streams while keeping Quark credentials server-side."""
+    """Open mpv-compatible streams while keeping Quark credentials server-side."""
 
     def __init__(self, client: QuarkClient):
         self.client = client

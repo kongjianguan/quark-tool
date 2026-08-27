@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, Header, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -29,6 +30,18 @@ STATIC_DIR = BASE_DIR / "app" / "static"
 DATA_DIR = BASE_DIR / "data"
 
 app = FastAPI(title="Quark Share Tool")
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=[
+        "tauri://localhost",
+        "http://tauri.localhost",
+        "https://tauri.localhost",
+        "http://localhost",
+        "https://localhost",
+    ],
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 client = QuarkClient(DATA_DIR)
 downloads = DownloadManager(client)
@@ -104,6 +117,16 @@ class SettingsRequest(BaseModel):
 @app.get("/")
 def index() -> FileResponse:
     return FileResponse(STATIC_DIR / "index.html")
+
+
+@app.get("/style.css")
+def style() -> FileResponse:
+    return FileResponse(STATIC_DIR / "style.css", media_type="text/css")
+
+
+@app.get("/app.js")
+def app_script() -> FileResponse:
+    return FileResponse(STATIC_DIR / "app.js", media_type="text/javascript")
 
 
 @app.get("/api/login/start")
