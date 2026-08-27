@@ -6,13 +6,13 @@ Status: implemented
 
 ## Problem
 
-工具需要以树形结构浏览 Quark 分享，并在不暴露 Quark 凭证、也不要求完整下载到本地的情况下让 Chrome 播放媒体。Quark 下载 URL 是临时的，用于签名的下载会话 Cookie 也会影响上游请求。
+工具需要以层级结构浏览 Quark 分享，并在不暴露 Quark 凭证、也不要求完整下载到本地的情况下让 Chrome 播放媒体。Quark 下载 URL 是临时的，用于签名的下载会话 Cookie 也会影响上游请求。
 
 ## Decision
 
 应用继续使用现有的本地 FastAPI 服务，并通过 `/api/share/stream/{fid}` 暴露同源 HTTP Range 代理。服务端保存当前分享元数据，使用 `QuarkClient` 获取签名 URL，在需要时刷新 `__puus` 和分享 token，并将 Cookie 快照留在服务端。代理返回浏览器兼容的 `HEAD`、`206`、`Content-Length`、`Content-Range` 和 `Accept-Ranges` 响应；上游范围无法安全映射时直接失败。
 
-浏览器界面采用 Miuix-inspired 文件管理器布局：紧凑顶栏、分享输入框、可展开目录树、文件列表和右侧播放器。视觉系统以 MiSans 优先字体、克制的表面层、橙色操作色、圆角卡片、明暗主题、响应式堆叠、键盘焦点状态和 reduced-motion 支持为基础。当前单页界面不需要运行时 UI 框架。
+浏览器界面采用 Miuix-inspired 全宽文件管理器布局：紧凑顶栏、分享输入框、面包屑导航和文件列表。为给文件名列保留宽度，目录树和嵌入式播放器卡片会省略。点击目录在当前标签页导航；点击文件在新标签页打开同源流媒体地址。每个可见文件字段都有独立的 hover 反馈，长文件名保留原生完整名称提示。视觉系统以 MiSans 优先字体、克制的表面层、橙色操作色、圆角卡片、明暗主题、键盘焦点状态和 reduced-motion 支持为基础。当前单页界面不需要运行时 UI 框架。
 
 ## Alternatives considered
 
@@ -26,11 +26,11 @@ Status: implemented
 
 Chrome 可以在不完整下载文件的情况下播放或 seek 浏览器支持的编码。Quark 拒绝分享直链的大小限制时，代理会复制到临时个人盘，这会占用临时 Quark 空间并增加启动延迟。当前分享上下文和临时目录状态属于进程内状态，目标是本地单用户。
 
-文件管理器界面会在用户展开目录时加载元数据，不会持久化完整分享索引。MKV/H.265/FLAC 播放仍受 Chrome 编码支持限制；不支持时需要独立的 `ffmpeg` 转码层。
+文件管理器界面会在用户通过文件行和面包屑导航时加载元数据，不会持久化完整分享索引。MKV/H.265/FLAC 播放仍受 Chrome 编码支持限制；不支持时需要独立的 `ffmpeg` 转码层。
 
 ## Testing
 
-流媒体接口已在登录分享上下文中用 `HEAD` 请求和 `Range: bytes=...` 请求验证，返回精确长度的 `206` 正文与 `Content-Range`。Chrome 也已通过代理加载一个代表性的 MKV 文件，得到 `readyState=2`、解析出时长且没有媒体错误。JavaScript 用 `node --check` 检查，Python 模块用 `ast.parse` 解析。
+流媒体接口已在登录分享上下文中用 `HEAD` 请求和 `Range: bytes=...` 请求验证，返回精确长度的 `206` 正文与 `Content-Range`。浏览器文件管理器已检查目录树和播放器卡片不存在，并确认文件的新标签页打开行为。JavaScript 用 `node --check` 检查，Python 模块用 `ast.parse` 解析。
 
 ## Related
 

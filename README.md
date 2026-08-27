@@ -2,12 +2,12 @@
 
 架构、子系统和使用文档见 [`docs/architecture.md`](docs/architecture.md)；中文对应页使用同目录的 `.zh.md` 文件。
 
-本地 Web 工具：**工具内扫码登录 → 粘贴分享链接 → 树形浏览 → Chrome 流媒体播放或下载**。
+本地 Web 工具：**工具内扫码登录 → 粘贴分享链接 → 全宽文件管理器浏览 → Chrome 新标签页流媒体播放或下载**。
 
 ## 启动
 
 ```bash
-cd /Users/he/workspace/agentspace/quark-tool
+cd /Users/he/workspace/git_repo/quark-tool
 ./run.sh
 ```
 
@@ -19,7 +19,7 @@ cd /Users/he/workspace/agentspace/quark-tool
 
 1. 点击“扫码登录”，用夸克 App 扫描页面上的二维码（Cookie 只保存在本机 `data/cookies.json`）。
 2. 粘贴分享链接，例如 `https://pan.quark.cn/s/xxxxx 密码: 1234`，或单独填提取码，点“打开分享”。
-3. 在左侧目录树展开目录，在中间文件列表选择文件；视频会在右侧播放器中通过 `/api/share/stream/{fid}` 播放。
+3. 在全宽文件管理器中点击目录进入；点击文件会在新标签页打开 `/api/share/stream/{fid}`，由 Chrome 直接播放。
 4. 勾选文件后点击“下载选中”。分享直链受限时自动走“转存到临时目录 → 下载 → 清理”的兜底路径。
 
 ## 实现说明

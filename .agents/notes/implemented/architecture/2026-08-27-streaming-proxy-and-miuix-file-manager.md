@@ -6,13 +6,13 @@ English | [中文](2026-08-27-streaming-proxy-and-miuix-file-manager.zh.md)
 
 ## Problem
 
-The tool needs to browse a Quark share as a tree and play media in Chrome without exposing Quark credentials or requiring a complete local download. Quark download URLs are temporary and the download-session Cookie used to sign them matters to the upstream request.
+The tool needs to browse a hierarchical Quark share and play media in Chrome without exposing Quark credentials or requiring a complete local download. Quark download URLs are temporary and the download-session Cookie used to sign them matters to the upstream request.
 
 ## Decision
 
 The application keeps the existing local FastAPI service and exposes `/api/share/stream/{fid}` as a same-origin HTTP Range proxy. The server stores the current share metadata, obtains signed URLs with `QuarkClient`, refreshes `__puus` and the share token when necessary, and keeps the Cookie snapshot server-side. The proxy emits browser-compatible `HEAD`, `206`, `Content-Length`, `Content-Range`, and `Accept-Ranges` responses and fails closed when an upstream range cannot be mapped safely.
 
-The browser UI uses a Miuix-inspired file-manager layout: a compact top bar, share input, expandable directory tree, file list, and a right-side player. The visual system uses MiSans-first typography, restrained surfaces, orange action color, rounded cards, light/dark themes, responsive stacking, keyboard focus states, and reduced-motion support. No runtime UI framework is required for the current single-page surface.
+The browser UI uses a Miuix-inspired full-width file-manager layout: a compact top bar, share input, breadcrumb navigation, and a file list. The directory tree and embedded player cards are intentionally omitted to give the filename column the available width. Clicking a directory navigates in the current tab; clicking a file opens the same-origin stream in a new tab. Every visible file field has independent hover feedback, and long names retain a native full-name tooltip. The visual system uses MiSans-first typography, restrained surfaces, orange action color, rounded cards, light/dark themes, keyboard focus states, and reduced-motion support. No runtime UI framework is required for the current single-page surface.
 
 ## Alternatives considered
 
@@ -26,11 +26,11 @@ The browser UI uses a Miuix-inspired file-manager layout: a compact top bar, sha
 
 Chrome can play or seek files supported by its codecs without first downloading the complete file. The proxy can fall back to a temporary personal-drive copy when Quark rejects direct share downloads for size reasons, which consumes temporary Quark storage and may add startup latency. The current share context and temporary-folder state are process-local and intended for one local user.
 
-The file-manager UI currently loads directory metadata as the user expands the tree; it does not persist a full share index. MKV/H.265/FLAC playback remains subject to Chrome codec support and requires a separate `ffmpeg` transcoding layer when unsupported.
+The file-manager UI currently loads directory metadata as the user navigates with rows and breadcrumbs; it does not persist a full share index. MKV/H.265/FLAC playback remains subject to Chrome codec support and requires a separate `ffmpeg` transcoding layer when unsupported.
 
 ## Testing
 
-The stream endpoint is verified with a logged-in share context, a `HEAD` request, and a `Range: bytes=...` request that returns an exact-length `206` body and `Content-Range`. Chrome also loads a representative MKV file through the proxy with `readyState=2`, a parsed duration, and no media error. JavaScript syntax is checked with `node --check`, and Python modules are parsed with `ast.parse`.
+The stream endpoint is verified with a logged-in share context, a `HEAD` request, and a `Range: bytes=...` request that returns an exact-length `206` body and `Content-Range`. The browser file manager is checked for the absence of the tree/player cards and for the new-tab file action. JavaScript syntax is checked with `node --check`, and Python modules are parsed with `ast.parse`.
 
 ## Related
 

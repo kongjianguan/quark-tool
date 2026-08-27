@@ -13,9 +13,9 @@ The login Cookie is stored only in `data/cookies.json`. The browser never receiv
 ## Open and play a share
 
 1. Paste a `pan.quark.cn/s/...` share link into the top input, and enter a passcode if needed.
-2. Click “打开分享”. The left tree shows directories as they are visited; the center pane shows the current directory.
-3. Click or double-click a video file. The right player opens the same-origin streaming endpoint.
-4. Drag Chrome’s progress bar. The browser requests only the needed `Range` bytes, so the complete file does not need to be downloaded first.
+2. Click “打开分享”. The full-width file manager shows the current directory and breadcrumb navigation.
+3. Click a directory to navigate in the current tab. Click a file to open the same-origin streaming endpoint in a new tab.
+4. In the new tab, Chrome requests only the needed `Range` bytes, so the complete file does not need to be downloaded first.
 
 ## Expired login
 
@@ -27,4 +27,4 @@ The streaming proxy transports bytes only. Chrome support still depends on the c
 
 ## Downloads
 
-Select files in the list and click “下载选中”. Download tasks continue to use the existing background download path. Playback and downloads share the login state, but playback does not save the file into Quark.
+Select files in the list and click “下载选中”. File rows show full names on hover when the visible name is truncated. Download tasks continue to use the existing background download path. Playback and downloads share the login state, but playback does not save the file into Quark.

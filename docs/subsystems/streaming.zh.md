@@ -6,7 +6,7 @@
 
 ## 对外行为
 
-`GET /api/share/stream/{fid}` 为当前分享上下文中的文件返回同源媒体响应。支持 `HEAD` 以发现元数据。处理单段 `Range: bytes=start-end` 或后缀范围。由于 Chrome 的常规媒体路径不需要 multipart range，因此多段范围会返回 `416`。
+`GET /api/share/stream/{fid}` 为当前分享上下文中的文件返回同源媒体响应。文件管理器会在新的浏览器标签页中打开这个接口。支持 `HEAD` 以发现元数据。处理单段 `Range: bytes=start-end` 或后缀范围。由于 Chrome 的常规媒体路径不需要 multipart range，因此多段范围会返回 `416`。
 
 成功的范围响应是 `206`，包含 `Content-Length`、`Content-Range`、`Accept-Ranges: bytes` 和推断出的 `Content-Type`。无范围响应保留上游状态，同时添加播放器所需的媒体头。
 
