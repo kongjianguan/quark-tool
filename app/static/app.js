@@ -50,6 +50,13 @@ function iconFor(item, open = false) {
   return { video: "▶", audio: "♫", image: "▧", text: "≡", file: "·" }[fileKind(item)];
 }
 
+function sortItems(items) {
+  return [...(items || [])].sort((left, right) => {
+    if (Boolean(left.is_dir) !== Boolean(right.is_dir)) return left.is_dir ? -1 : 1;
+    return String(left.name || "").localeCompare(String(right.name || ""), "zh-CN", { numeric: true, sensitivity: "base" });
+  });
+}
+
 function escapeHtml(value) {
   return String(value ?? "").replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[char]));
 }
@@ -150,7 +157,7 @@ $("logoutBtn").addEventListener("click", async () => {
 });
 
 function rememberItems(items, parent) {
-  const list = items || [];
+  const list = sortItems(items);
   state.folderCache.set(parent, list);
   for (const item of list) {
     if (item.is_dir) state.folderParents.set(item.fid, parent);
@@ -368,7 +375,7 @@ $("openShareBtn").addEventListener("click", async () => {
     const data = await api("/api/share/open", { method: "POST", body: JSON.stringify({ url, passcode }) });
     state.pwdId = data.pwd_id;
     state.stoken = data.stoken;
-    state.rootItems = data.items || [];
+    state.rootItems = sortItems(data.items || []);
     state.rootName = "分享根目录";
     state.folderCache.clear();
     state.folderParents.clear();
