@@ -2,7 +2,11 @@
 
 const $ = (id) => document.getElementById(id);
 const tauriInvoke = window.__TAURI__?.core?.invoke;
-let apiBase = "";
+const localBackendUrl = "http://127.0.0.1:8321";
+const tauriDocument = Boolean(window.__TAURI__) || window.location.protocol === "tauri:" || window.location.hostname === "tauri.localhost";
+let apiBase = tauriDocument ? localBackendUrl : "";
+let runtimePromise = null;
+let runtimeReady = !tauriDocument;
 const state = {
   loggedIn: false,
   pwdId: "",
@@ -72,6 +76,10 @@ function escapeHtml(value) {
 }
 
 async function api(path, options = {}) {
+  if (tauriDocument && !/^https?:\/\//i.test(path)) {
+    const ready = await ensureRuntime();
+    if (!ready) throw new Error("桌面服务尚未就绪，请稍候重试");
+  }
   const url = /^https?:\/\//i.test(path) ? path : `${apiBase}${path}`;
   const response = await fetch(url, { headers: { "Content-Type": "application/json", ...(options.headers || {}) }, ...options });
   const data = await response.json().catch(() => ({}));
@@ -423,12 +431,43 @@ function applyTheme(theme) {
 }
 
 async function initializeRuntime() {
-  if (typeof tauriInvoke !== "function") return;
-  try {
-    apiBase = await tauriInvoke("backend_url_command");
-  } catch (error) {
-    toast(`桌面服务启动失败：${error}`, "error");
+  if (!tauriDocument) return true;
+  if (typeof tauriInvoke === "function") {
+    try {
+      apiBase = (await tauriInvoke("backend_url_command")) || localBackendUrl;
+    } catch {
+      apiBase = localBackendUrl;
+    }
   }
+  const ready = await waitForBackend();
+  if (!ready) toast("桌面服务启动失败，请确认 Python 依赖后重试", "error");
+  return ready;
+}
+
+function ensureRuntime() {
+  if (!tauriDocument || runtimeReady) return Promise.resolve(true);
+  if (!runtimePromise) {
+    runtimePromise = initializeRuntime().then((ready) => {
+      runtimeReady = ready;
+      if (!ready) runtimePromise = null;
+      return ready;
+    });
+  }
+  return runtimePromise;
+}
+
+async function waitForBackend(timeoutMs = 10000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    try {
+      const response = await fetch(`${apiBase || localBackendUrl}/`, { cache: "no-store" });
+      if (response.ok) return true;
+    } catch {
+      // The Rust shell may still be starting Python; retry until the deadline.
+    }
+    await new Promise((resolve) => setTimeout(resolve, 120));
+  }
+  return false;
 }
 
 $("themeBtn").addEventListener("click", () => applyTheme(document.documentElement.dataset.theme === "dark" ? "light" : "dark"));
@@ -436,4 +475,6 @@ $("themeBtn").addEventListener("click", () => applyTheme(document.documentElemen
 $("shareUrl").value = shareUrlDefault;
 updateSortControl();
 applyTheme(localStorage.getItem("quark-flow-theme") || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light"));
-initializeRuntime().then(() => refreshAccount().then(() => { if (state.loggedIn) renderJobs(); }));
+ensureRuntime().then((ready) => {
+  if (ready) refreshAccount().then(() => { if (state.loggedIn) renderJobs(); });
+});
