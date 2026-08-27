@@ -15,10 +15,11 @@ Quark Flow 是一个本地单用户 Web 应用，用于浏览 Quark 分享内容
 1. 浏览器打开分享并获得第一个目录列表。
 2. 目录导航会把文件元数据加入内存上下文。
 3. 点击文件会在新的浏览器标签页打开 `/api/share/stream/{fid}`；点击目录则在当前标签页导航文件管理器。
-4. 新标签页中的 Chrome 发送 `HEAD` 和单段字节范围 `GET` 请求。
-5. `StreamManager` 使用当前 Cookie 快照获取新的 Quark 签名 URL，并转发请求的字节。
-6. 上游返回 `401`/`403` 时刷新 Cookie 并重新获取签名 URL。分享大小限制则使用现有的临时个人盘兜底。
-7. 响应暴露 `Accept-Ranges`、`Content-Length`、`Content-Range`、`Content-Type` 和 inline disposition。Quark 凭证不会进入响应头。
+4. 文件管理器按名称将目录排在文件前，并可切换名称升序或降序；搜索和选择沿用同一排序。
+5. 新标签页中的 Chrome 发送 `HEAD` 和单段字节范围 `GET` 请求。
+6. `StreamManager` 使用当前 Cookie 快照获取新的 Quark 签名 URL，并转发请求的字节。
+7. 上游返回 `401`/`403` 时刷新 Cookie 并重新获取签名 URL。分享大小限制则使用现有的临时个人盘兜底。
+8. 响应暴露 `Accept-Ranges`、`Content-Length`、`Content-Range`、`Content-Type` 和 inline disposition。Quark 凭证不会进入响应头。
 
 ## 扩展点
 

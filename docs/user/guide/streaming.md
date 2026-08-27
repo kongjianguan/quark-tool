@@ -14,8 +14,9 @@ The login Cookie is stored only in `data/cookies.json`. The browser never receiv
 
 1. Paste a `pan.quark.cn/s/...` share link into the top input, and enter a passcode if needed.
 2. Click “打开分享”. The full-width file manager shows the current directory and breadcrumb navigation.
-3. Click a directory to navigate in the current tab. Click a file to open the same-origin streaming endpoint in a new tab.
-4. In the new tab, Chrome requests only the needed `Range` bytes, so the complete file does not need to be downloaded first.
+3. Use “名称排序” to toggle ascending or descending name order. Directories remain before files.
+4. Click a directory to navigate in the current tab. Click a file to open the same-origin streaming endpoint in a new tab.
+5. In the new tab, Chrome requests only the needed `Range` bytes, so the complete file does not need to be downloaded first.
 
 ## Expired login
 

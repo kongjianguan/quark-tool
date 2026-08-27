@@ -15,10 +15,11 @@ The current share context stores `pwd_id`, `passcode`, `stoken`, and metadata fo
 1. The browser opens a share and receives the first directory listing.
 2. Directory navigation adds file metadata to the in-memory context.
 3. Clicking a file opens `/api/share/stream/{fid}` in a new browser tab; clicking a directory navigates the manager in the current tab.
-4. Chrome sends `HEAD` and single-byte-range `GET` requests in the new tab.
-5. `StreamManager` obtains a fresh Quark signed URL with the current Cookie snapshot and forwards the requested bytes.
-6. A `401`/`403` from the upstream causes a Cookie refresh and one new signed URL attempt. A share size-limit response uses the existing temporary personal-drive fallback.
-7. The response exposes `Accept-Ranges`, `Content-Length`, `Content-Range`, `Content-Type`, and an inline disposition. Quark credentials never enter the response headers.
+4. The file manager sorts directories before files by name and lets the user toggle ascending or descending order; search and selection use the same order.
+5. Chrome sends `HEAD` and single-byte-range `GET` requests in the new tab.
+6. `StreamManager` obtains a fresh Quark signed URL with the current Cookie snapshot and forwards the requested bytes.
+7. A `401`/`403` from the upstream causes a Cookie refresh and one new signed URL attempt. A share size-limit response uses the existing temporary personal-drive fallback.
+8. The response exposes `Accept-Ranges`, `Content-Length`, `Content-Range`, `Content-Type`, and an inline disposition. Quark credentials never enter the response headers.
 
 ## Extension points
 

@@ -19,7 +19,7 @@ cd /Users/he/workspace/git_repo/quark-tool
 
 1. 点击“扫码登录”，用夸克 App 扫描页面上的二维码（Cookie 只保存在本机 `data/cookies.json`）。
 2. 粘贴分享链接，例如 `https://pan.quark.cn/s/xxxxx 密码: 1234`，或单独填提取码，点“打开分享”。
-3. 在全宽文件管理器中点击目录进入；点击文件会在新标签页打开 `/api/share/stream/{fid}`，由 Chrome 直接播放。
+3. 在全宽文件管理器中点击“名称排序”可切换名称升序/降序；目录点击后在当前页进入，文件点击会在新标签页打开 `/api/share/stream/{fid}`，由 Chrome 直接播放。
 4. 勾选文件后点击“下载选中”。分享直链受限时自动走“转存到临时目录 → 下载 → 清理”的兜底路径。
 
 ## 实现说明

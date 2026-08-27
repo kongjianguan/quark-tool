@@ -12,7 +12,7 @@ The tool needs to browse a hierarchical Quark share and play media in Chrome wit
 
 The application keeps the existing local FastAPI service and exposes `/api/share/stream/{fid}` as a same-origin HTTP Range proxy. The server stores the current share metadata, obtains signed URLs with `QuarkClient`, refreshes `__puus` and the share token when necessary, and keeps the Cookie snapshot server-side. The proxy emits browser-compatible `HEAD`, `206`, `Content-Length`, `Content-Range`, and `Accept-Ranges` responses and fails closed when an upstream range cannot be mapped safely.
 
-The browser UI uses a Miuix-inspired full-width file-manager layout: a compact top bar, share input, breadcrumb navigation, and a file list. The directory tree and embedded player cards are intentionally omitted to give the filename column the available width. Clicking a directory navigates in the current tab; clicking a file opens the same-origin stream in a new tab. Every visible file field has independent hover feedback, and long names retain a native full-name tooltip. The visual system uses MiSans-first typography, restrained surfaces, orange action color, rounded cards, light/dark themes, keyboard focus states, and reduced-motion support. No runtime UI framework is required for the current single-page surface.
+The browser UI uses a Miuix-inspired full-width file-manager layout: a compact top bar, share input, breadcrumb navigation, and a file list. The directory tree and embedded player cards are intentionally omitted to give the filename column the available width. Directories are sorted before files by name, and the “名称排序” control toggles ascending or descending order for the current view, search results, and selection. Clicking a directory navigates in the current tab; clicking a file opens the same-origin stream in a new tab. Every visible file field has independent hover feedback, and long names retain a native full-name tooltip. The visual system uses MiSans-first typography, restrained surfaces, orange action color, rounded cards, light/dark themes, keyboard focus states, and reduced-motion support. No runtime UI framework is required for the current single-page surface.
 
 ## Alternatives considered
 
@@ -30,7 +30,7 @@ The file-manager UI currently loads directory metadata as the user navigates wit
 
 ## Testing
 
-The stream endpoint is verified with a logged-in share context, a `HEAD` request, and a `Range: bytes=...` request that returns an exact-length `206` body and `Content-Range`. The browser file manager is checked for the absence of the tree/player cards and for the new-tab file action. JavaScript syntax is checked with `node --check`, and Python modules are parsed with `ast.parse`.
+The stream endpoint is verified with a logged-in share context, a `HEAD` request, and a `Range: bytes=...` request that returns an exact-length `206` body and `Content-Range`. The browser file manager is checked for the absence of the tree/player cards, the new-tab file action, and the name-sort toggle with directory-first ordering. JavaScript syntax is checked with `node --check`, and Python modules are parsed with `ast.parse`.
 
 ## Related
 
