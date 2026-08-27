@@ -14,7 +14,7 @@ Quark Flow uses a Tauri 2 desktop shell with Rust commands and a local FastAPI s
 
 The shared `app/static/index.html` entrypoint references its CSS and JavaScript with relative URLs, so the same asset tree loads through Tauri's asset protocol and the FastAPI development server.
 
-The Rust shell starts the FastAPI service on `127.0.0.1:8321` when the port is unused, and reuses an already-running service otherwise. It reports a child-process exit immediately and includes the selected Python path and project root in startup errors; development output is inherited by the Tauri process. The frontend receives that local base URL through the `backend_url_command` command, waits for the local root endpoint before sending API requests, and falls back to the fixed local address when the command bridge is unavailable, so startup clicks cannot target the Tauri document origin; a failed startup can be retried. The backend allows only `tauri.localhost`, `localhost`, and `127.0.0.1` origins, including their local development ports, for this WebView-to-local-service request.
+The Rust shell starts the FastAPI service on `127.0.0.1:8321` when the port is unused, and reuses an already-running service otherwise. It reports a child-process exit immediately and includes the selected Python path and project root in startup errors; development output is inherited by the Tauri process. The frontend receives that local base URL through the `backend_url_command` command, waits for the local root endpoint before sending API requests, and falls back to the fixed local address when the command bridge is unavailable, so startup clicks cannot target the Tauri document origin; a failed startup can be retried. The backend allows only `tauri.localhost`, `localhost`, and `127.0.0.1` origins, including their local development ports, for this WebView-to-local-service request. The streaming proxy uses bounded concurrent Range fetches for large mpv requests, with `QUARK_STREAM_CHUNK_BYTES` and `QUARK_STREAM_WORKERS` controlling the upstream fan-out.
 
 The Rust command accepts file identifiers rather than arbitrary URLs. It validates identifiers before building local stream URLs, resolves mpv from `QUARK_MPV_PATH`, the executable directory, or the standard macOS Homebrew paths, and keeps process arguments out of a shell.
 
@@ -34,7 +34,7 @@ Only video, audio, and image rows invoke mpv. Text and unknown files are not ope
 
 ## Testing
 
-`cargo check --manifest-path src-tauri/Cargo.toml` passes on the local macOS host. `mpv` is present at `/opt/homebrew/bin/mpv` and reports version `0.41.0`. The existing JavaScript, Python, documentation, and diff checks remain required after frontend or backend changes.
+`cargo check --manifest-path src-tauri/Cargo.toml` passes on the local macOS host. `mpv` is present at `/opt/homebrew/bin/mpv` and reports version `0.41.0`. `tests/test_streaming.py` verifies ordered parallel Range reassembly and its serial fallbacks. The existing JavaScript, Python, documentation, and diff checks remain required after frontend or backend changes.
 
 ## Related
 

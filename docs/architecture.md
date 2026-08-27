@@ -18,7 +18,7 @@ The current share context stores `pwd_id`, `passcode`, `stoken`, and metadata fo
 4. The file manager sorts directories before files by name and lets the user toggle ascending or descending order; search and selection use the same order.
 5. Rust starts one local mpv process with the local `/api/share/stream/{fid}` URL. Matching `.ass`, `.ssa`, `.srt`, and `.vtt` files in the current directory are passed as external subtitle URLs.
 6. mpv sends `HEAD` and single-byte-range `GET` requests to the local proxy and renders embedded or external subtitles itself.
-7. `StreamManager` obtains a fresh Quark signed URL with the current Cookie snapshot and forwards the requested bytes.
+7. `StreamManager` obtains a fresh Quark signed URL with the current Cookie snapshot. Large requested ranges are split into bounded concurrent upstream ranges and reassembled in order before being forwarded to mpv; small ranges use one upstream request.
 8. A `401`/`403` from the upstream causes a Cookie refresh and one new signed URL attempt. A share size-limit response uses the existing temporary personal-drive fallback.
 9. The response exposes `Accept-Ranges`, `Content-Length`, `Content-Range`, `Content-Type`, and an inline disposition. Quark credentials never enter the response headers.
 

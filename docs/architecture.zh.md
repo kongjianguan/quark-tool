@@ -18,7 +18,7 @@ Quark Flow 是一个本地单用户桌面应用，用于浏览 Quark 分享内�
 4. 文件管理器按名称将目录排在文件前，并可切换名称升序或降序；搜索和选择沿用同一排序。
 5. Rust 使用本地 `/api/share/stream/{fid}` URL 启动一个 mpv 进程。同目录中匹配的 `.ass`、`.ssa`、`.srt` 和 `.vtt` 文件会作为外部字幕 URL 传入。
 6. mpv 向本地代理发送 `HEAD` 和单段字节范围 `GET` 请求，并自行渲染内嵌或外部字幕。
-7. `StreamManager` 使用当前 Cookie 快照获取新的 Quark 签名 URL，并转发请求的字节。
+7. `StreamManager` 使用当前 Cookie 快照获取新的 Quark 签名 URL。较大的请求范围会拆成有上限的并发上游 Range，按顺序重新组装后转发给 mpv；较小范围使用一个上游请求。
 8. 上游返回 `401`/`403` 时刷新 Cookie 并重新获取签名 URL。分享大小限制则使用现有的临时个人盘兜底。
 9. 响应暴露 `Accept-Ranges`、`Content-Length`、`Content-Range`、`Content-Type` 和 inline disposition。Quark 凭证不会进入响应头。
 

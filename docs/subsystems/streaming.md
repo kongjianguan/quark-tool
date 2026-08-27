@@ -10,6 +10,8 @@ English | [中文](streaming.zh.md)
 
 Successful range responses are `206` with `Content-Length`, `Content-Range`, `Accept-Ranges: bytes`, and an inferred `Content-Type`. Non-range responses preserve the upstream status while still adding the media headers needed by the player.
 
+For a requested range of at least `256 KiB`, `StreamManager` splits the request into `128 KiB` upstream ranges, fetches up to `64` parts concurrently, and yields the parts back in byte order. Smaller ranges stay on the single-request path. The bounded part window keeps memory proportional to the active connection count; `QUARK_STREAM_CHUNK_BYTES` and `QUARK_STREAM_WORKERS` can lower the defaults when an upstream service or local network needs less concurrency.
+
 ## Authentication lifecycle
 
 `StreamManager` obtains a signed URL through `QuarkClient.get_download_url`. The Cookie snapshot used to sign the URL is passed only to the upstream request. If Quark reports a download size limit, the manager copies the file into a temporary personal-drive folder, obtains a personal-drive URL, and removes the temporary file when the stream closes. If login refresh fails, the endpoint returns `401` with `X-Quark-Auth-Required: 1`.

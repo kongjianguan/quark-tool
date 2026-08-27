@@ -10,6 +10,8 @@
 
 成功的范围响应是 `206`，包含 `Content-Length`、`Content-Range`、`Accept-Ranges: bytes` 和推断出的 `Content-Type`。无范围响应保留上游状态，同时添加播放器所需的媒体头。
 
+当请求范围至少为 `256 KiB` 时，`StreamManager` 会将请求拆成 `128 KiB` 的上游 Range，最多并发获取 `64` 个分片，再按字节顺序回传。更小的范围继续使用单请求路径。分片窗口有上限，内存占用与活动连接数成比例；如果上游服务或本地网络需要降低并发，可以通过 `QUARK_STREAM_CHUNK_BYTES` 和 `QUARK_STREAM_WORKERS` 调低默认值。
+
 ## 鉴权生命周期
 
 `StreamManager` 通过 `QuarkClient.get_download_url` 获取签名 URL。用于签名的 Cookie 快照只传给上游请求。Quark 报告下载大小限制时，manager 将文件复制到临时个人盘目录，获取个人盘 URL，并在流关闭时删除临时文件。登录刷新失败时，接口返回带有 `X-Quark-Auth-Required: 1` 的 `401`。

@@ -14,7 +14,7 @@ Quark Flow 使用 Tauri 2 桌面壳、Rust 命令和本地 FastAPI 服务。文�
 
 共享入口 `app/static/index.html` 使用相对 URL 引用 CSS 和 JavaScript，因此同一套静态资源树可以同时通过 Tauri asset protocol 和 FastAPI 开发服务器加载。
 
-Rust 壳在 `127.0.0.1:8321` 端口空闲时启动 FastAPI 服务，已有服务时直接复用。子进程退出时会立即返回错误，并包含所选 Python 路径和项目目录；开发期输出继承到 Tauri 进程。前端通过 `backend_url_command` 获得本地服务地址，在发送 API 请求前等待本地根端点，并在命令桥不可用时回退到固定本地地址，避免启动期间的点击请求落到 Tauri 文档自身；启动失败后可以重试。后端只允许 `tauri.localhost`、`localhost` 和 `127.0.0.1` 来源（包括本地开发端口）访问这个 WebView 到本地服务的接口。
+Rust 壳在 `127.0.0.1:8321` 端口空闲时启动 FastAPI 服务，已有服务时直接复用。子进程退出时会立即返回错误，并包含所选 Python 路径和项目目录；开发期输出继承到 Tauri 进程。前端通过 `backend_url_command` 获得本地服务地址，在发送 API 请求前等待本地根端点，并在命令桥不可用时回退到固定本地地址，避免启动期间的点击请求落到 Tauri 文档自身；启动失败后可以重试。后端只允许 `tauri.localhost`、`localhost` 和 `127.0.0.1` 来源（包括本地开发端口）访问这个 WebView 到本地服务的接口。对于较大的 mpv 请求，流媒体代理使用有上限的并发 Range 获取；`QUARK_STREAM_CHUNK_BYTES` 和 `QUARK_STREAM_WORKERS` 控制上游并发度。
 
 Rust 命令接收文件标识，不接收任意 URL。它会在生成本地流地址前校验标识，按 `QUARK_MPV_PATH`、应用可执行文件目录或 macOS 常见的 Homebrew 路径查找 mpv，并且不经过 shell 拼接进程参数。
 
@@ -34,7 +34,7 @@ Rust 命令接收文件标识，不接收任意 URL。它会在生成本地流�
 
 ## Testing
 
-本机 macOS 上 `cargo check --manifest-path src-tauri/Cargo.toml` 已通过。`mpv` 位于 `/opt/homebrew/bin/mpv`，版本为 `0.41.0`。前端、Python、文档和 diff 检查仍是前端或后端改动后的必需验证。
+本机 macOS 上 `cargo check --manifest-path src-tauri/Cargo.toml` 已通过。`mpv` 位于 `/opt/homebrew/bin/mpv`，版本为 `0.41.0`。`tests/test_streaming.py` 已验证并行 Range 的顺序重组和串行回退。前端、Python、文档和 diff 检查仍是前端或后端改动后的必需验证。
 
 ## Related
 
