@@ -139,3 +139,23 @@ button:focus-visible, input:focus-visible, video:focus-visible { outline: 3px so
 @media (max-width: 1120px) { .manager-grid { grid-template-columns: 190px minmax(330px, 1fr); }.player-pane { grid-column: 1 / -1; }.video-stage { min-height: 180px; }.video-stage video { max-height: 480px; }.player-pane .pane-heading, .player-pane .player-meta { max-width: 760px; width: 100%; margin-left: auto; margin-right: auto; } }
 @media (max-width: 720px) { .topbar { height: 65px; padding: 0 16px; }.brand-subtitle { display: none; }.status-badge { max-width: 98px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }.page-grid { padding: 14px 10px 30px; }.welcome-panel { min-height: calc(100vh - 95px); align-items: end; padding: 31px 23px; }.welcome-copy h1 { font-size: 39px; }.login-art { width: 90%; right: -12%; top: 8%; opacity: .72; }.welcome-copy > p { font-size: 13px; }.workspace-toolbar { gap: 9px; }.share-input-wrap { min-width: 0; flex-wrap: wrap; padding: 8px; }.share-input-wrap > input:first-of-type { flex-basis: calc(100% - 30px); }.share-input-wrap .passcode-input { flex: 1; max-width: none; border-left: 0; border-top: 1px solid var(--line); padding: 9px 4px 2px 29px; }.share-input-wrap .accent-button { flex: 0 0 auto; }.toolbar-note { padding-left: 4px; }.manager-grid { display: flex; flex-direction: column; }.tree-pane { min-height: 155px; max-height: 250px; overflow: auto; }.tree-footer { margin-top: 12px; }.file-pane, .player-pane { padding: 15px 12px; }.view-actions { display: none; }.file-list-head, .file-row { grid-template-columns: minmax(0, 1fr) 55px 40px; }.file-list-head span:nth-child(3), .file-row .file-date { display: none; }.row-action { opacity: 1; }.download-strip { align-items: start; flex-direction: column; gap: 9px; }.strip-title { min-width: 0; }.jobs-inline { width: 100%; }.job-pill { flex: 1; min-width: 160px; } }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation-duration: .001ms !important; animation-iteration-count: 1 !important; scroll-behavior: auto !important; transition-duration: .001ms !important; } }
+
+/* Full-width manager mode: the list owns the screen when the side cards are
+   removed, so the filename column gets the space instead of a preview rail. */
+.file-manager-layout { width: 100%; min-width: 0; }
+.file-pane { padding: 24px 26px; }
+.file-list-head, .file-row { grid-template-columns: minmax(0, 1fr) 92px 112px; }
+.file-list-head > span { padding: 5px 8px; border-radius: 8px; transition: color .15s ease, background .15s ease; }
+.file-list-head > span:hover { color: var(--accent); background: var(--accent-soft); }
+.file-row { position: relative; }
+.file-field { min-height: 32px; display: flex; align-items: center; padding: 4px 8px; border-radius: 8px; transition: color .15s ease, background .15s ease, transform .15s ease; }
+.file-field:hover { color: var(--accent); background: color-mix(in srgb, var(--accent-soft) 78%, transparent); transform: translateY(-1px); }
+.file-name-cell.file-field { min-width: 0; }
+.file-name-cell.file-field:hover .file-name { color: var(--accent); }
+.file-row:focus-visible { outline: 3px solid color-mix(in srgb, var(--accent) 35%, transparent); outline-offset: 1px; border-color: color-mix(in srgb, var(--accent) 38%, var(--line)); }
+
+@media (max-width: 720px) {
+  .file-pane { padding: 15px 12px; }
+  .file-list-head, .file-row { grid-template-columns: minmax(0, 1fr) 55px 40px; }
+  .file-field { padding-left: 5px; padding-right: 5px; }
+}

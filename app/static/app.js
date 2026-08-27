@@ -12,7 +12,6 @@ const state = {
   folderParents: new Map(),
   folderMeta: new Map(),
   selected: new Map(),
-  selectedFile: null,
   loginPoll: null,
   jobsTimer: null,
   toastTimer: null,
@@ -175,59 +174,8 @@ async function loadFolder(fid, name, parent = null, options = {}) {
   state.currentItems = items;
   state.currentFolder = { fid, name, parent: parent ?? state.folderParents.get(fid) ?? null };
   state.folderMeta.set(fid, state.currentFolder);
-  state.openFolders = state.openFolders || new Set();
-  state.openFolders.add(fid);
   renderFileList(items);
   renderBreadcrumb();
-  renderTree();
-}
-
-function renderTree() {
-  const root = $("treeRoot");
-  const empty = $("treeEmpty");
-  root.innerHTML = "";
-  if (!state.rootItems.length) {
-    empty.classList.remove("hidden");
-    return;
-  }
-  empty.classList.add("hidden");
-  const rootItem = { fid: "0", name: state.rootName || "分享根目录", is_dir: true };
-  root.appendChild(renderTreeNode(rootItem, 0, true));
-}
-
-function renderTreeNode(item, depth, isRoot = false) {
-  const wrapper = document.createElement("div");
-  wrapper.className = "tree-branch";
-  const row = document.createElement("button");
-  row.type = "button";
-  row.className = `tree-node ${state.currentFolder.fid === item.fid ? "active" : ""}`;
-  row.style.setProperty("--depth", depth);
-  const hasChildren = isRoot || (state.folderCache.get(item.fid) || []).some((child) => child.is_dir);
-  const expanded = state.currentFolder.fid === item.fid || state.folderCache.has(item.fid) && state.openFolders?.has(item.fid);
-  row.innerHTML = `<span class="tree-chevron ${hasChildren ? "has-children" : ""}">${hasChildren ? iconFor(item, expanded) : "·"}</span><span class="tree-folder-icon">${isRoot ? "⌂" : "□"}</span><span class="tree-label">${escapeHtml(item.name)}</span>`;
-  row.addEventListener("click", async () => {
-    try {
-      state.openFolders = state.openFolders || new Set();
-      state.openFolders.add(item.fid);
-      if (isRoot) {
-        await loadFolder("0", item.name, null);
-      } else {
-        await loadFolder(item.fid, item.name, state.folderParents.get(item.fid) ?? "0");
-      }
-      renderTree();
-    } catch (error) {
-      toast(`目录读取失败：${error.message}`, "error");
-    }
-  });
-  wrapper.appendChild(row);
-  const children = state.folderCache.get(item.fid) || [];
-  if (expanded && children.length) {
-    const nested = document.createElement("div");
-    nested.className = "tree-children";
-    for (const child of children.filter((entry) => entry.is_dir)) nested.appendChild(renderTreeNode(child, depth + 1));
-    wrapper.appendChild(nested);
-  }
-  return wrapper;
 }
 
 function renderBreadcrumb() {
@@ -273,19 +221,21 @@ function renderFileList(items = state.currentItems) {
   $("filesHint").classList.toggle("hidden", visible.length > 0);
   for (const item of visible) {
     const row = document.createElement("div");
-    row.className = `file-row ${item.is_dir ? "is-folder" : ""} ${state.selected.has(item.fid) ? "selected" : ""} ${state.selectedFile?.fid === item.fid ? "playing" : ""}`;
+    row.className = `file-row ${item.is_dir ? "is-folder" : ""} ${state.selected.has(item.fid) ? "selected" : ""}`;
+    row.tabIndex = 0;
+    row.setAttribute("aria-label", `${item.is_dir ? "打开目录" : "打开文件"}：${item.name}`);
     const check = item.is_dir ? "" : `<input class="file-check" type="checkbox" ${state.selected.has(item.fid) ? "checked" : ""} aria-label="选择 ${escapeHtml(item.name)}">`;
-    row.innerHTML = `<div class="file-name-cell"><span class="row-check">${check}</span><span class="file-icon kind-${fileKind(item)}">${iconFor(item)}</span><span class="file-name" title="${escapeHtml(item.name)}">${escapeHtml(item.name)}</span></div><span class="file-size">${item.is_dir ? "目录" : fmtSize(item.size)}</span><span class="file-date">${fmtDate(item.updated_at)}</span><button class="row-action" type="button" title="${item.is_dir ? "打开目录" : "播放"}">${item.is_dir ? "打开" : "播放"}</button>`;
-    row.addEventListener("dblclick", () => item.is_dir ? loadFolder(item.fid, item.name, state.currentFolder.fid) : selectMedia(item));
-    row.querySelector(".row-action").addEventListener("click", (event) => {
-      event.stopPropagation();
-      if (item.is_dir) loadFolder(item.fid, item.name, state.currentFolder.fid);
-      else selectMedia(item);
-    });
+    const encodedName = escapeHtml(item.name);
+    row.innerHTML = `<div class="file-name-cell file-field" title="${encodedName}"><span class="row-check">${check}</span><span class="file-icon kind-${fileKind(item)}">${iconFor(item)}</span><span class="file-name" title="${encodedName}" data-tooltip="${encodedName}">${encodedName}</span></div><span class="file-size file-field" title="${item.is_dir ? "目录" : fmtSize(item.size)}">${item.is_dir ? "目录" : fmtSize(item.size)}</span><span class="file-date file-field" title="${fmtDate(item.updated_at)}">${fmtDate(item.updated_at)}</span>`;
     row.addEventListener("click", (event) => {
-      if (event.target.closest("input") || event.target.closest("button")) return;
-      if (item.is_dir) loadFolder(item.fid, item.name, state.currentFolder.fid);
-      else selectMedia(item);
+      if (event.target.closest("input")) return;
+      openItem(item);
+    });
+    row.addEventListener("keydown", (event) => {
+      if (event.key !== "Enter" && event.key !== " ") return;
+      if (event.target.closest("input")) return;
+      event.preventDefault();
+      openItem(item);
     });
     const checkbox = row.querySelector(".file-check");
     checkbox?.addEventListener("change", () => {
@@ -304,53 +254,14 @@ function updateSelection() {
   $("downloadBtn").disabled = count === 0;
 }
 
-function selectMedia(item) {
-  state.selectedFile = item;
-  const player = $("videoPlayer");
-  const kind = fileKind(item);
-  $("playerEmpty").classList.add("hidden");
-  $("playerMeta").classList.remove("hidden");
-  $("playerState").textContent = kind === "video" ? "加载中" : "非视频";
-  $("mediaKindIcon").textContent = iconFor(item);
-  $("mediaKind").textContent = kind === "video" ? "视频文件" : kind === "audio" ? "音频文件" : "文件";
-  $("mediaName").textContent = item.name;
-  $("mediaSize").textContent = fmtSize(item.size);
-  $("mediaType").textContent = item.name.split(".").pop()?.toUpperCase() || "FILE";
-  const notice = $("mediaNotice");
-  notice.classList.add("hidden");
-  if (kind !== "video" && kind !== "audio") {
-    notice.textContent = "Chrome 不会把这个文件当作媒体播放。选择 MKV/MP4 等视频文件即可。";
-    notice.classList.remove("hidden");
-    player.removeAttribute("src");
-    player.load();
-  } else {
-    player.src = `/api/share/stream/${encodeURIComponent(item.fid)}`;
-    player.load();
-    player.play().catch(() => {});
+function openItem(item) {
+  if (item.is_dir) {
+    loadFolder(item.fid, item.name, state.currentFolder.fid).catch((error) => toast(`目录读取失败：${error.message}`, "error"));
+    return;
   }
-  renderFileList();
+  const child = window.open(`/api/share/stream/${encodeURIComponent(item.fid)}`, "_blank");
+  if (child === null) toast("浏览器阻止了新标签页，请允许本地应用打开弹窗", "error");
 }
-
-$("videoPlayer").addEventListener("loadstart", () => { $("playerState").textContent = "连接中"; });
-$("videoPlayer").addEventListener("canplay", () => { $("playerState").textContent = "可播放"; });
-$("videoPlayer").addEventListener("error", async () => {
-  $("playerState").textContent = "播放失败";
-  const media = state.selectedFile;
-  if (media && fileKind(media) === "video") {
-    try {
-      const probe = await fetch(`/api/share/stream/${encodeURIComponent(media.fid)}`, { method: "HEAD" });
-      if (probe.status === 401 || probe.headers.get("X-Quark-Auth-Required") === "1") {
-        setLoggedIn(false);
-        toast("夸克登录已过期，请重新扫码后再播放", "error");
-        return;
-      }
-    } catch {
-      // Keep the codec/network hint below when the probe itself is unavailable.
-    }
-    $("mediaNotice").textContent = "流已返回，但 Chrome 可能不支持该容器或编码（常见于 MKV/H.265）。传输层仍支持拖动；需要时可增加 ffmpeg 转码。";
-    $("mediaNotice").classList.remove("hidden");
-  }
-});
 
 $("fileSearch").addEventListener("input", () => renderFileList());
 $("selectAllBtn").addEventListener("click", () => {
@@ -380,13 +291,11 @@ $("openShareBtn").addEventListener("click", async () => {
     state.folderCache.clear();
     state.folderParents.clear();
     state.folderMeta.clear();
-    state.openFolders = new Set(["0"]);
     rememberItems(state.rootItems, "0");
     state.currentItems = state.rootItems;
     state.currentFolder = { fid: "0", name: state.rootName, parent: null };
     state.folderMeta.set("0", state.currentFolder);
     $("shareInfo").textContent = `${state.pwdId} · ${state.rootItems.length} 项 · 已启用同源流媒体代理`;
-    renderTree();
     renderFileList();
     renderBreadcrumb();
     updateSelection();
@@ -401,13 +310,13 @@ $("openShareBtn").addEventListener("click", async () => {
   }
 });
 
-$("refreshTreeBtn").addEventListener("click", async () => {
+$("refreshFolderBtn").addEventListener("click", async () => {
   if (!state.rootItems.length) return;
   try {
     const current = state.currentFolder;
     await loadFolder(current.fid, current.name, current.parent, { refresh: true });
     if (current.fid === "0") state.rootItems = state.currentItems;
-    toast("目录已刷新");
+    toast("当前目录已刷新");
   } catch (error) {
     toast(`刷新失败：${error.message}`, "error");
   }

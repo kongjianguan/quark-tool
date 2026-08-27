@@ -65,17 +65,7 @@
           <div id="shareInfo" class="toolbar-note">还没有打开分享</div>
         </div>
 
-        <div class="manager-grid">
-          <aside class="tree-pane panel-surface" aria-label="目录树">
-            <div class="pane-heading">
-              <div><span class="section-kicker">SPACE</span><h2>目录</h2></div>
-              <button id="refreshTreeBtn" class="small-icon-button" type="button" title="刷新目录">↻</button>
-            </div>
-            <div id="treeEmpty" class="empty-state compact-empty"><span class="empty-icon">⌂</span><p>打开一个分享链接<br>目录树会出现在这里</p></div>
-            <div id="treeRoot" class="tree-root"></div>
-            <div class="tree-footer"><span class="tree-led"></span><span>同源代理已就绪</span></div>
-          </aside>
-
+        <div class="file-manager-layout">
           <section class="file-pane panel-surface" aria-label="文件列表">
             <div class="pane-heading file-heading">
               <div class="heading-with-back">
@@ -83,6 +73,7 @@
                 <div><span id="currentType" class="section-kicker">SHARE</span><h2 id="currentFolderName">选择一个目录</h2></div>
               </div>
               <div class="view-actions">
+                <button id="refreshFolderBtn" class="small-icon-button" type="button" title="刷新目录" aria-label="刷新目录">↻</button>
                 <button id="selectAllBtn" class="subtle-button" type="button">全选文件</button>
                 <button id="clearSelBtn" class="subtle-button" type="button">清空</button>
               </div>
@@ -93,24 +84,10 @@
               <span id="selCount" class="selection-count">0 项已选</span>
               <button id="downloadBtn" class="subtle-button" type="button" disabled>下载选中</button>
             </div>
-            <div class="file-list-head"><span>名称</span><span>大小</span><span>修改时间</span><span></span></div>
+            <div class="file-list-head"><span>名称</span><span>大小</span><span>修改时间</span></div>
             <div id="fileList" class="file-list"></div>
             <div id="filesHint" class="empty-state hidden"><span class="empty-icon">⌁</span><p>这里还没有文件</p></div>
           </section>
-
-          <aside class="player-pane panel-surface" aria-label="播放器">
-            <div class="pane-heading player-heading"><div><span class="section-kicker">NOW PLAYING</span><h2>播放</h2></div><span id="playerState" class="player-state">待选择</span></div>
-            <div class="video-stage">
-              <video id="videoPlayer" controls playsinline preload="metadata"></video>
-              <div id="playerEmpty" class="player-empty"><div class="play-orb">▶</div><p>选择视频开始播放</p><span>支持快进、拖动和断点 Range 请求</span></div>
-            </div>
-            <div id="playerMeta" class="player-meta hidden">
-              <div class="media-kind"><span id="mediaKindIcon">▣</span><span id="mediaKind">视频文件</span></div>
-              <h3 id="mediaName">—</h3>
-              <div class="media-facts"><span id="mediaSize">—</span><span id="mediaType">—</span></div>
-              <div id="mediaNotice" class="media-notice hidden"></div>
-            </div>
-          </aside>
         </div>
 
         <section class="download-strip panel-surface" aria-label="下载任务">
