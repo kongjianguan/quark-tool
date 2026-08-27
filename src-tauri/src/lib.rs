@@ -33,7 +33,13 @@ impl BackendManager {
             .find(|candidate| python_available(candidate))
             .ok_or_else(|| "找不到 Python 运行时，无法启动 Quark 服务".to_string())?;
         let port = BACKEND_PORT.to_string();
-        let mut command = Command::new(python);
+        let python_display = python.display().to_string();
+        eprintln!(
+            "[quark-flow] starting FastAPI with Python {} in {}",
+            python_display,
+            root.display()
+        );
+        let mut command = Command::new(&python);
         command
             .args([
                 "-m",
@@ -46,11 +52,13 @@ impl BackendManager {
             ])
             .current_dir(&root)
             .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        let child = command
-            .spawn()
-            .map_err(|error| format!("启动 Quark 服务失败: {error}"))?;
+            .stdout(Stdio::inherit())
+            .stderr(Stdio::inherit());
+        let child = command.spawn().map_err(|error| {
+            eprintln!("[quark-flow] failed to spawn FastAPI: {error}");
+            format!("启动 Quark 服务失败: {error}")
+        })?;
+        eprintln!("[quark-flow] FastAPI child started");
         *self
             .child
             .lock()
@@ -60,11 +68,33 @@ impl BackendManager {
             if server_is_reachable() {
                 return Ok(());
             }
+            let child_status = {
+                let mut child = self
+                    .child
+                    .lock()
+                    .map_err(|_| "Quark 服务状态锁已损坏".to_string())?;
+                child
+                    .as_mut()
+                    .and_then(|process| process.try_wait().ok())
+                    .flatten()
+            };
+            if let Some(status) = child_status {
+                eprintln!("[quark-flow] FastAPI child exited: {status}");
+                self.stop();
+                return Err(format!(
+                    "Quark 服务进程已退出（状态: {status}，Python: {python_display}，目录: {}）",
+                    root.display()
+                ));
+            }
             std::thread::sleep(Duration::from_millis(100));
         }
 
         self.stop();
-        Err("Quark 服务启动超时，请先检查 Python 依赖和登录数据".to_string())
+        eprintln!("[quark-flow] FastAPI startup timed out");
+        Err(format!(
+            "Quark 服务启动超时（Python: {python_display}，目录: {}），请检查 Python 依赖和登录数据",
+            root.display()
+        ))
     }
 
     fn stop(&self) {
