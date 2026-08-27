@@ -3,6 +3,7 @@
   "private": true,
   "version": "0.1.0",
   "description": "Quark Flow desktop application",
+  "packageManager": "pnpm@11.23.0",
   "scripts": {
     "tauri": "tauri"
   },
