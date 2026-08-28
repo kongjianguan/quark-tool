@@ -4,6 +4,10 @@ from __future__ import annotations
 
 import os
 import json
+import math
+import re
+import threading
+import time
 from pathlib import Path
 from typing import Any
 
@@ -11,7 +15,7 @@ from fastapi import FastAPI, Header, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from starlette.background import BackgroundTask
 
 from .cleanup import (
@@ -28,6 +32,9 @@ from .streaming import RangeNotSatisfiable, StreamAuthRequired, StreamManager
 BASE_DIR = Path(__file__).resolve().parent.parent
 STATIC_DIR = BASE_DIR / "app" / "static"
 DATA_DIR = BASE_DIR / "data"
+HISTORY_FILE = DATA_DIR / "watch_history.json"
+HISTORY_LIMIT = 100
+HISTORY_FID_PATTERN = re.compile(r"^[A-Za-z0-9_-]+$")
 
 app = FastAPI(title="Quark Share Tool")
 app.add_middleware(
@@ -50,6 +57,7 @@ streams = StreamManager(client)
 
 # 当前打开的分享上下文（单用户本地工具，放在内存即可）
 current_share: dict[str, Any] = {}
+history_lock = threading.RLock()
 
 
 def remember_share_items(items: list[dict[str, Any]]) -> None:
@@ -113,6 +121,153 @@ class SettingsRequest(BaseModel):
     safe_dirs: list[str] | None = None
     keep_free_gb: float | None = None
     auto_clean: bool | None = None
+
+
+class HistoryPathItem(BaseModel):
+    fid: str
+    name: str
+
+
+class WatchHistoryRequest(BaseModel):
+    fid: str
+    name: str
+    size: int = 0
+    kind: str = "video"
+    pwd_id: str = ""
+    folder_path: list[HistoryPathItem] = Field(default_factory=list)
+    position: float = 0.0
+    duration: float = 0.0
+
+
+def _valid_history_fid(value: str) -> bool:
+    return bool(HISTORY_FID_PATTERN.fullmatch(value))
+
+
+def _finite_nonnegative(value: Any) -> float:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return 0.0
+    return number if math.isfinite(number) and number > 0 else 0.0
+
+
+def _nonnegative_int(value: Any) -> int:
+    try:
+        number = int(value)
+    except (TypeError, ValueError, OverflowError):
+        return 0
+    return max(0, number)
+
+
+def _normalize_history_item(raw: dict[str, Any], *, updated_at: float | None = None) -> dict[str, Any] | None:
+    fid = str(raw.get("fid") or "").strip()
+    if not _valid_history_fid(fid):
+        return None
+    name = str(raw.get("name") or fid).strip()[:1024] or fid
+    size = _nonnegative_int(raw.get("size"))
+    kind = str(raw.get("kind") or "video").strip().lower()
+    if kind not in {"video", "audio", "image"}:
+        kind = "video"
+    pwd_id = str(raw.get("pwd_id") or "").strip()[:128]
+    duration = _finite_nonnegative(raw.get("duration"))
+    position = min(_finite_nonnegative(raw.get("position")), duration) if duration else _finite_nonnegative(raw.get("position"))
+    path: list[dict[str, str]] = []
+    for folder in raw.get("folder_path") or []:
+        if not isinstance(folder, dict):
+            continue
+        folder_fid = str(folder.get("fid") or "").strip()
+        if not _valid_history_fid(folder_fid):
+            continue
+        path.append({"fid": folder_fid, "name": str(folder.get("name") or folder_fid).strip()[:512]})
+        if len(path) >= 64:
+            break
+    timestamp = _finite_nonnegative(raw.get("updated_at"))
+    if updated_at is not None:
+        timestamp = updated_at
+    return {
+        "fid": fid,
+        "name": name,
+        "size": size,
+        "kind": kind,
+        "pwd_id": pwd_id,
+        "folder_path": path,
+        "position": position,
+        "duration": duration,
+        "updated_at": timestamp,
+    }
+
+
+def _read_history_unlocked() -> list[dict[str, Any]]:
+    if not HISTORY_FILE.is_file():
+        return []
+    try:
+        payload = json.loads(HISTORY_FILE.read_text(encoding="utf-8"))
+    except (OSError, TypeError, ValueError):
+        return []
+    raw_items = payload.get("items", []) if isinstance(payload, dict) else payload
+    if not isinstance(raw_items, list):
+        return []
+    items = [normalized for raw in raw_items if isinstance(raw, dict) for normalized in [_normalize_history_item(raw)] if normalized]
+    return sorted(items, key=lambda item: item["updated_at"], reverse=True)[:HISTORY_LIMIT]
+
+
+def _write_history_unlocked(items: list[dict[str, Any]]) -> None:
+    HISTORY_FILE.parent.mkdir(parents=True, exist_ok=True)
+    temporary = HISTORY_FILE.with_name(f".{HISTORY_FILE.name}.tmp")
+    temporary.write_text(json.dumps({"items": items}, ensure_ascii=False, indent=2), encoding="utf-8")
+    temporary.replace(HISTORY_FILE)
+
+
+def load_history_items() -> list[dict[str, Any]]:
+    with history_lock:
+        return _read_history_unlocked()
+
+
+def upsert_history_item(request: WatchHistoryRequest) -> dict[str, Any]:
+    now = time.time()
+    incoming = _normalize_history_item(request.model_dump(), updated_at=now)
+    if incoming is None:
+        raise HTTPException(status_code=400, detail="文件标识不合法")
+    key = (incoming["pwd_id"], incoming["fid"])
+    with history_lock:
+        existing_items = _read_history_unlocked()
+        existing = next((item for item in existing_items if (item["pwd_id"], item["fid"]) == key), None)
+        if existing:
+            if not incoming["name"]:
+                incoming["name"] = existing["name"]
+            incoming["duration"] = max(incoming["duration"], existing["duration"])
+            if incoming["duration"]:
+                incoming["position"] = min(incoming["position"], incoming["duration"])
+            if not incoming["size"]:
+                incoming["size"] = existing["size"]
+            if not incoming["folder_path"]:
+                incoming["folder_path"] = existing["folder_path"]
+        items = [incoming] + [item for item in existing_items if (item["pwd_id"], item["fid"]) != key]
+        items = sorted(items, key=lambda item: item["updated_at"], reverse=True)[:HISTORY_LIMIT]
+        _write_history_unlocked(items)
+    return incoming
+
+
+def delete_history_item(fid: str, pwd_id: str = "") -> bool:
+    fid = fid.strip()
+    if not _valid_history_fid(fid):
+        raise HTTPException(status_code=400, detail="文件标识不合法")
+    pwd_id = pwd_id.strip()
+    with history_lock:
+        items = _read_history_unlocked()
+        remaining = [item for item in items if item["fid"] != fid or (pwd_id and item["pwd_id"] != pwd_id)]
+        changed = len(remaining) != len(items)
+        if changed:
+            _write_history_unlocked(remaining)
+    return changed
+
+
+def clear_history_items() -> None:
+    with history_lock:
+        try:
+            HISTORY_FILE.unlink()
+        except FileNotFoundError:
+            pass
 
 
 @app.get("/")
@@ -320,6 +475,27 @@ def download_cancel(req: CancelRequest) -> dict[str, bool]:
 @app.get("/api/config")
 def config() -> dict[str, str]:
     return {"default_save_dir": str(DATA_DIR / "downloads")}
+
+
+@app.get("/api/history")
+def history_list() -> list[dict[str, Any]]:
+    return load_history_items()
+
+
+@app.post("/api/history")
+def history_upsert(req: WatchHistoryRequest) -> dict[str, Any]:
+    return upsert_history_item(req)
+
+
+@app.delete("/api/history")
+def history_clear() -> dict[str, bool]:
+    clear_history_items()
+    return {"ok": True}
+
+
+@app.delete("/api/history/{fid}")
+def history_remove(fid: str, pwd_id: str = "") -> dict[str, bool]:
+    return {"ok": delete_history_item(fid, pwd_id)}
 
 
 # ---------- 网盘空间 ----------
