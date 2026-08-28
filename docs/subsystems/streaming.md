@@ -8,9 +8,9 @@ English | [中文](streaming.zh.md)
 
 `GET /api/share/stream/{fid}` returns a local media response for a file in the current share context. The Tauri Rust layer gives this endpoint to mpv. `HEAD` is supported for metadata discovery. The handler accepts a single `Range: bytes=start-end` or suffix range. Multipart ranges are rejected with `416` because mpv's normal media path does not require them.
 
-Successful range responses are `206` with `Content-Length`, `Content-Range`, `Accept-Ranges: bytes`, and an inferred `Content-Type`. Non-range responses preserve the upstream status while still adding the media headers needed by the player.
+Successful range responses are `206` with `Content-Range`, `Accept-Ranges: bytes`, and an inferred `Content-Type`. GET streams use chunked transfer instead of declaring a fixed `Content-Length`, so an upstream disconnect can terminate cleanly and let mpv retry; the `HEAD` endpoint still returns the exact length. Non-range responses preserve the upstream status while adding the media headers needed by the player.
 
-For a requested range of at least `256 KiB`, `StreamManager` splits the request into `128 KiB` upstream ranges, fetches up to `64` parts concurrently, and yields the parts back in byte order. Smaller ranges stay on the single-request path. The bounded part window keeps memory proportional to the active connection count; `QUARK_STREAM_CHUNK_BYTES` and `QUARK_STREAM_WORKERS` can lower the defaults when an upstream service or local network needs less concurrency.
+For a requested range of at least `512 KiB`, `StreamManager` splits the request into `256 KiB` upstream ranges, fetches up to `16` parts concurrently (capped at `32`), retries transient part failures up to three attempts with backoff, and yields the parts back in byte order. Smaller ranges stay on the single-request path. A new request for the same file cancels the previous parallel window. The bounded part window keeps memory proportional to the active connection count; `QUARK_STREAM_CHUNK_BYTES`, `QUARK_STREAM_WORKERS`, and `QUARK_STREAM_RETRIES` can lower the defaults when an upstream service or local network needs less concurrency.
 
 ## Authentication lifecycle
 
