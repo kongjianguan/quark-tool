@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 use std::env;
-use std::io::{self, BufRead, BufReader, Write};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -8,100 +8,54 @@ use std::sync::Mutex;
 use std::time::Duration;
 use tauri::Manager;
 
-const BACKEND_HOST: &str = "127.0.0.1";
-const BACKEND_PORT: u16 = 8321;
+mod backend;
+use backend::{spawn_server, BACKEND_HOST, BACKEND_PORT};
 
 struct BackendManager {
-    child: Mutex<Option<Child>>,
+    server: Mutex<Option<backend::ServerHandle>>,
 }
 
 impl BackendManager {
     fn new() -> Self {
         Self {
-            child: Mutex::new(None),
+            server: Mutex::new(None),
         }
     }
 
-    fn start(&self) -> Result<(), String> {
-        if server_is_reachable() {
+    fn start(&self, app: &tauri::AppHandle) -> Result<(), String> {
+        if self
+            .server
+            .lock()
+            .map_err(|_| "Rust backend 状态锁已损坏".to_string())?
+            .is_some()
+        {
             return Ok(());
         }
-
-        let root = project_root();
-        let python = python_candidates(&root)
-            .into_iter()
-            .find(|candidate| python_available(candidate))
-            .ok_or_else(|| "找不到 Python 运行时，无法启动 Quark 服务".to_string())?;
-        let port = BACKEND_PORT.to_string();
-        let python_display = python.display().to_string();
-        eprintln!(
-            "[quark-flow] starting FastAPI with Python {} in {}",
-            python_display,
-            root.display()
-        );
-        let mut command = Command::new(&python);
-        command
-            .args([
-                "-m",
-                "uvicorn",
-                "app.main:app",
-                "--host",
-                BACKEND_HOST,
-                "--port",
-                &port,
-            ])
-            .current_dir(&root)
-            .stdin(Stdio::null())
-            .stdout(Stdio::inherit())
-            .stderr(Stdio::inherit());
-        let child = command.spawn().map_err(|error| {
-            eprintln!("[quark-flow] failed to spawn FastAPI: {error}");
-            format!("启动 Quark 服务失败: {error}")
-        })?;
-        eprintln!("[quark-flow] FastAPI child started");
-        *self
-            .child
-            .lock()
-            .map_err(|_| "Quark 服务状态锁已损坏".to_string())? = Some(child);
-
-        for _ in 0..100 {
-            if server_is_reachable() {
+        if server_is_reachable() {
+            if server_is_rust() {
                 return Ok(());
             }
-            let child_status = {
-                let mut child = self
-                    .child
-                    .lock()
-                    .map_err(|_| "Quark 服务状态锁已损坏".to_string())?;
-                child
-                    .as_mut()
-                    .and_then(|process| process.try_wait().ok())
-                    .flatten()
-            };
-            if let Some(status) = child_status {
-                eprintln!("[quark-flow] FastAPI child exited: {status}");
-                self.stop();
-                return Err(format!(
-                    "Quark 服务进程已退出（状态: {status}，Python: {python_display}，目录: {}）",
-                    root.display()
-                ));
-            }
-            std::thread::sleep(Duration::from_millis(100));
+            return Err(format!(
+                "端口 {BACKEND_PORT} 已被非 Rust backend 服务占用，请先停止旧的 FastAPI 进程"
+            ));
         }
-
-        self.stop();
-        eprintln!("[quark-flow] FastAPI startup timed out");
-        Err(format!(
-            "Quark 服务启动超时（Python: {python_display}，目录: {}），请检查 Python 依赖和登录数据",
-            root.display()
-        ))
+        let data_dir = backend_data_dir(app)?;
+        eprintln!(
+            "[quark-flow] starting Rust backend at http://{BACKEND_HOST}:{BACKEND_PORT} with data {}",
+            data_dir.display()
+        );
+        let server = spawn_server(data_dir)?;
+        *self
+            .server
+            .lock()
+            .map_err(|_| "Rust backend 状态锁已损坏".to_string())? = Some(server);
+        Ok(())
     }
 
     fn stop(&self) {
-        if let Ok(mut child) = self.child.lock() {
-            if let Some(mut process) = child.take() {
-                let _ = process.kill();
-                let _ = process.wait();
+        if let Ok(mut server) = self.server.lock() {
+            if let Some(mut active) = server.take() {
+                active.stop();
             }
         }
     }
@@ -167,7 +121,10 @@ impl MpvManager {
             .arg("--cache=yes")
             .arg("--cache-secs=30")
             .arg(format!("--input-ipc-server={}", ipc_path.display()));
-        if let Some(start_seconds) = request.start_seconds.filter(|value| value.is_finite() && *value > 0.0) {
+        if let Some(start_seconds) = request
+            .start_seconds
+            .filter(|value| value.is_finite() && *value > 0.0)
+        {
             command.arg(format!("--start={start_seconds:.3}"));
         }
         if !request.title.trim().is_empty() {
@@ -185,12 +142,10 @@ impl MpvManager {
             .stdout(Stdio::null())
             .stderr(Stdio::null());
 
-        let child = command
-            .spawn()
-            .map_err(|error| {
-                let _ = std::fs::remove_file(&ipc_path);
-                format!("启动 mpv 失败（路径: {}）: {error}", mpv.display())
-            })?;
+        let child = command.spawn().map_err(|error| {
+            let _ = std::fs::remove_file(&ipc_path);
+            format!("启动 mpv 失败（路径: {}）: {error}", mpv.display())
+        })?;
         *self
             .session
             .lock()
@@ -282,53 +237,46 @@ fn server_is_reachable() -> bool {
     })
 }
 
-fn project_root() -> PathBuf {
+fn server_is_rust() -> bool {
+    let address = (BACKEND_HOST, BACKEND_PORT)
+        .to_socket_addrs()
+        .ok()
+        .and_then(|mut addresses| addresses.next());
+    let Some(address) = address else {
+        return false;
+    };
+    let Ok(mut stream) = TcpStream::connect_timeout(&address, Duration::from_millis(250)) else {
+        return false;
+    };
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(250)));
+    if stream
+        .write_all(b"GET /api/runtime HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
+        .is_err()
+    {
+        return false;
+    }
+    let mut response = Vec::new();
+    let _ = stream.read_to_end(&mut response);
+    let Ok(response) = std::str::from_utf8(&response) else {
+        return false;
+    };
+    response.contains("\"backend\":\"rust\"") || response.contains("\"backend\": \"rust\"")
+}
+
+fn backend_data_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
     if let Ok(root) = env::var("QUARK_TOOL_ROOT") {
-        return PathBuf::from(root);
+        let data_dir = PathBuf::from(root).join("data");
+        std::fs::create_dir_all(&data_dir)
+            .map_err(|error| format!("创建 Rust backend 数据目录失败: {error}"))?;
+        return Ok(data_dir);
     }
-    let mut candidates = Vec::new();
-    if let Ok(cwd) = env::current_dir() {
-        candidates.push(cwd);
-    }
-    if let Ok(executable) = env::current_exe() {
-        candidates.extend(executable.ancestors().map(Path::to_path_buf));
-    }
-    candidates.push(
-        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .map(Path::to_path_buf)
-            .unwrap_or_else(|| PathBuf::from(".")),
-    );
-    candidates
-        .into_iter()
-        .find(|candidate| candidate.join("app/main.py").is_file())
-        .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")))
-}
-
-fn python_candidates(root: &Path) -> Vec<PathBuf> {
-    let mut candidates = vec![
-        root.join(".venv/bin/python"),
-        root.join(".venv/Scripts/python.exe"),
-        PathBuf::from("python3"),
-        PathBuf::from("python"),
-    ];
-    if cfg!(windows) {
-        candidates.reverse();
-    }
-    candidates
-}
-
-fn python_available(candidate: &Path) -> bool {
-    if candidate.components().count() == 1 {
-        return Command::new(candidate)
-            .arg("--version")
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .is_ok();
-    }
-    candidate.is_file()
+    let data_dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|error| format!("解析应用数据目录失败: {error}"))?;
+    std::fs::create_dir_all(&data_dir)
+        .map_err(|error| format!("创建 Rust backend 数据目录失败: {error}"))?;
+    Ok(data_dir)
 }
 
 fn backend_url() -> String {
@@ -386,8 +334,11 @@ fn resolve_mpv() -> PathBuf {
 }
 
 #[tauri::command]
-fn backend_url_command(manager: tauri::State<'_, BackendManager>) -> Result<String, String> {
-    manager.start()?;
+fn backend_url_command(
+    app: tauri::AppHandle,
+    manager: tauri::State<'_, BackendManager>,
+) -> Result<String, String> {
+    manager.start(&app)?;
     Ok(backend_url())
 }
 
@@ -441,7 +392,7 @@ pub fn run() {
         ])
         .setup(|app| {
             app.state::<BackendManager>()
-                .start()
+                .start(&app.handle())
                 .map_err(io::Error::other)?;
             Ok(())
         })

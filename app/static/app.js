@@ -682,12 +682,14 @@ async function initializeRuntime() {
   if (typeof tauriInvoke === "function") {
     try {
       apiBase = (await tauriInvoke("backend_url_command")) || localBackendUrl;
-    } catch {
-      apiBase = localBackendUrl;
+    } catch (error) {
+      apiBase = "";
+      toast(`Rust 服务启动失败：${error?.toString?.() || "请稍候重试"}`, "error");
+      return false;
     }
   }
   const ready = await waitForBackend();
-  if (!ready) toast("桌面服务启动失败，请确认 Python 依赖后重试", "error");
+  if (!ready) toast("桌面 Rust 服务启动失败，请稍候重试", "error");
   return ready;
 }
 
@@ -707,10 +709,16 @@ async function waitForBackend(timeoutMs = 10000) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     try {
-      const response = await fetch(`${apiBase || localBackendUrl}/`, { cache: "no-store" });
-      if (response.ok) return true;
+      const base = apiBase || localBackendUrl;
+      const response = await fetch(`${base}/`, { cache: "no-store" });
+      if (response.ok) {
+        if (!tauriDocument) return true;
+        const runtime = await fetch(`${base}/api/runtime`, { cache: "no-store" });
+        const payload = await runtime.json().catch(() => ({}));
+        if (runtime.ok && payload.backend === "rust") return true;
+      }
     } catch {
-      // The Rust shell may still be starting Python; retry until the deadline.
+      // The Rust shell may still be starting its local HTTP service.
     }
     await new Promise((resolve) => setTimeout(resolve, 120));
   }
