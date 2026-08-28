@@ -21,6 +21,10 @@ const state = {
   sortNameDirection: "asc",
   loginPoll: null,
   jobsTimer: null,
+  history: [],
+  historyTimer: null,
+  historySaving: false,
+  activePlayback: null,
   toastTimer: null,
 };
 
@@ -166,6 +170,7 @@ $("qrBox").addEventListener("click", (event) => { if (event.target === $("qrBox"
 $("logoutBtn").addEventListener("click", async () => {
   try {
     await api("/api/logout", { method: "POST", body: "{}" });
+    stopPlaybackTracking();
     state.folderCache.clear();
     state.selected.clear();
     setLoggedIn(false);
@@ -174,6 +179,8 @@ $("logoutBtn").addEventListener("click", async () => {
     toast(`退出失败：${error.message}`, "error");
   }
 });
+
+$("clearHistoryBtn").addEventListener("click", clearHistory);
 
 function rememberItems(items, parent) {
   const list = sortItems(items);
@@ -303,7 +310,229 @@ function updateSelection() {
   $("downloadBtn").disabled = count === 0;
 }
 
-function openItem(item) {
+function fmtDuration(value) {
+  const seconds = Math.max(0, Math.round(Number(value) || 0));
+  if (!seconds) return "—";
+  const hours = Math.floor(seconds / 3600);
+  const minutes = Math.floor((seconds % 3600) / 60);
+  const remainder = seconds % 60;
+  if (hours) return `${hours}:${String(minutes).padStart(2, "0")}:${String(remainder).padStart(2, "0")}`;
+  return `${minutes}:${String(remainder).padStart(2, "0")}`;
+}
+
+function fmtHistoryTime(value) {
+  const numeric = Number(value || 0);
+  if (!numeric) return "最近";
+  const timestamp = numeric > 100000000000 ? numeric : numeric * 1000;
+  const elapsed = Math.max(0, Date.now() - timestamp);
+  if (elapsed < 60000) return "刚刚";
+  if (elapsed < 3600000) return `${Math.floor(elapsed / 60000)} 分钟前`;
+  if (elapsed < 86400000) return `${Math.floor(elapsed / 3600000)} 小时前`;
+  return fmtDate(numeric);
+}
+
+function currentFolderPath() {
+  const path = [];
+  let cursor = state.currentFolder;
+  const seen = new Set();
+  while (cursor && cursor.fid !== "0" && !seen.has(cursor.fid)) {
+    path.unshift({ fid: cursor.fid, name: cursor.name });
+    seen.add(cursor.fid);
+    const parentFid = cursor.parent ?? state.folderParents.get(cursor.fid);
+    const parent = parentFid ? state.folderMeta.get(parentFid) : null;
+    cursor = parentFid && parent ? parent : null;
+  }
+  return path;
+}
+
+function historyKey(entry) {
+  return `${entry?.pwd_id || ""}:${entry?.fid || ""}`;
+}
+
+function historyPercent(entry) {
+  const duration = Math.max(0, Number(entry?.duration) || 0);
+  const position = Math.max(0, Number(entry?.position) || 0);
+  return duration ? Math.min(100, position / duration * 100) : 0;
+}
+
+function historyProgressLabel(entry) {
+  const duration = Math.max(0, Number(entry?.duration) || 0);
+  const position = Math.max(0, Number(entry?.position) || 0);
+  if (!duration) return "尚未读取时长";
+  if (historyPercent(entry) >= 99.5) return `已看完 · ${fmtDuration(duration)}`;
+  return `${fmtDuration(position)} / ${fmtDuration(duration)}`;
+}
+
+function renderHistory() {
+  const box = $("historyBox");
+  if (!box) return;
+  const entries = Array.isArray(state.history) ? state.history : [];
+  $("historySummary").textContent = entries.length ? `${entries.length} 条记录` : "暂无记录";
+  $("clearHistoryBtn").disabled = entries.length === 0;
+  box.innerHTML = "";
+  if (!entries.length) {
+    box.innerHTML = '<div class="history-empty">打开媒体文件后，观看进度会显示在这里</div>';
+    return;
+  }
+  for (const entry of entries) {
+    const item = document.createElement("article");
+    const kind = ["video", "audio", "image"].includes(entry.kind) ? entry.kind : fileKind(entry);
+    const percent = historyPercent(entry);
+    const title = escapeHtml(entry.name || entry.fid);
+    const shareLabel = entry.pwd_id ? `分享 ${escapeHtml(String(entry.pwd_id).slice(0, 12))}` : "当前分享";
+    item.className = "history-item";
+    item.tabIndex = 0;
+    item.innerHTML = `<div class="history-item-top"><span class="history-item-icon kind-${kind}">${iconFor({ name: entry.name })}</span><span class="history-item-name" title="${title}">${title}</span><span class="history-item-actions"><button class="history-action" type="button" title="继续播放" aria-label="继续播放 ${title}">▶</button><button class="history-remove" type="button" title="移除记录" aria-label="移除 ${title}">×</button></span></div><div class="history-item-meta"><span>${shareLabel}</span><span>${fmtHistoryTime(entry.updated_at)}</span></div><div class="history-progress-wrap"><div class="history-progress" role="progressbar" aria-label="${title} 的观看进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${percent.toFixed(1)}"><i style="width:${percent}%"></i></div><span class="history-progress-label">${historyProgressLabel(entry)}</span></div>`;
+    item.addEventListener("click", (event) => {
+      if (event.target.closest("button")) return;
+      resumeHistory(entry);
+    });
+    item.addEventListener("keydown", (event) => {
+      if (event.target.closest("button") || (event.key !== "Enter" && event.key !== " ")) return;
+      event.preventDefault();
+      resumeHistory(entry);
+    });
+    item.querySelector(".history-action")?.addEventListener("click", () => resumeHistory(entry));
+    item.querySelector(".history-remove")?.addEventListener("click", () => removeHistory(entry));
+    box.appendChild(item);
+  }
+}
+
+async function refreshHistory() {
+  try {
+    const data = await api("/api/history");
+    state.history = Array.isArray(data) ? data : [];
+    renderHistory();
+  } catch {
+    // History is local metadata; an unavailable endpoint should not hide the file manager.
+  }
+}
+
+function historyPayload(item, position, duration) {
+  return {
+    fid: String(item.fid),
+    name: String(item.name || item.fid),
+    size: Math.max(0, Number(item.size) || 0),
+    kind: fileKind(item),
+    pwd_id: state.pwdId,
+    folder_path: currentFolderPath(),
+    position: Math.max(0, Number(position) || 0),
+    duration: Math.max(0, Number(duration) || 0),
+  };
+}
+
+async function saveHistoryEntry(item, position, duration, quiet = true) {
+  if (!state.pwdId || !item?.fid) return null;
+  try {
+    const saved = await api("/api/history", {
+      method: "POST",
+      body: JSON.stringify(historyPayload(item, position, duration)),
+    });
+    state.history = [saved, ...state.history.filter((entry) => historyKey(entry) !== historyKey(saved))];
+    renderHistory();
+    return saved;
+  } catch (error) {
+    if (!quiet) toast(`观看历史保存失败：${error.message}`, "error");
+    return null;
+  }
+}
+
+async function persistActivePlayback(force = false) {
+  const active = state.activePlayback;
+  if (!active || state.historySaving) return;
+  const now = Date.now();
+  if (!force && now - active.lastSavedAt < 1400) return;
+  state.historySaving = true;
+  try {
+    const saved = await saveHistoryEntry(active.item, active.lastPosition, active.lastDuration);
+    if (saved && state.activePlayback === active) active.lastSavedAt = now;
+  } finally {
+    state.historySaving = false;
+  }
+}
+
+function stopPlaybackTracking() {
+  clearInterval(state.historyTimer);
+  state.historyTimer = null;
+  state.activePlayback = null;
+}
+
+function startPlaybackTracking() {
+  clearInterval(state.historyTimer);
+  state.historyTimer = null;
+  const poll = async () => {
+    const active = state.activePlayback;
+    if (!active || active.polling || typeof tauriInvoke !== "function") return;
+    active.polling = true;
+    try {
+      const progress = await tauriInvoke("mpv_progress");
+      if (!progress || progress.fid !== active.item.fid) {
+        active.missingPolls += 1;
+        if (active.missingPolls >= 8) {
+          await persistActivePlayback(true);
+          stopPlaybackTracking();
+        }
+        return;
+      }
+      active.missingPolls = 0;
+      active.lastPosition = Math.max(0, Number(progress.position) || 0);
+      active.lastDuration = Math.max(active.lastDuration, Number(progress.duration) || 0);
+      if (active.lastDuration) active.lastPosition = Math.min(active.lastPosition, active.lastDuration);
+      await persistActivePlayback();
+    } catch {
+      active.missingPolls += 1;
+    } finally {
+      active.polling = false;
+    }
+  };
+  poll();
+  state.historyTimer = setInterval(poll, 2000);
+}
+
+async function resumeHistory(entry) {
+  if (!state.pwdId || (entry.pwd_id && entry.pwd_id !== state.pwdId)) {
+    if (entry.pwd_id) $("shareUrl").value = `https://pan.quark.cn/s/${encodeURIComponent(entry.pwd_id)}`;
+    toast("请先打开这条记录对应的分享链接");
+    return;
+  }
+  try {
+    await loadFolder("0", state.rootName || "分享根目录", null);
+    let parent = "0";
+    for (const folder of entry.folder_path || []) {
+      await loadFolder(folder.fid, folder.name, parent);
+      parent = folder.fid;
+    }
+    const item = state.currentItems.find((candidate) => candidate.fid === entry.fid);
+    if (!item) throw new Error("当前分享中找不到该文件");
+    openItem(item, { resumePosition: entry.position, duration: entry.duration });
+  } catch (error) {
+    toast(`恢复观看记录失败：${error.message}`, "error");
+  }
+}
+
+async function removeHistory(entry) {
+  try {
+    const query = entry.pwd_id ? `?pwd_id=${encodeURIComponent(entry.pwd_id)}` : "";
+    await api(`/api/history/${encodeURIComponent(entry.fid)}${query}`, { method: "DELETE" });
+    state.history = state.history.filter((candidate) => historyKey(candidate) !== historyKey(entry));
+    renderHistory();
+  } catch (error) {
+    toast(`移除观看记录失败：${error.message}`, "error");
+  }
+}
+
+async function clearHistory() {
+  if (!state.history.length || !window.confirm("清空全部观看历史？")) return;
+  try {
+    await api("/api/history", { method: "DELETE" });
+    state.history = [];
+    renderHistory();
+  } catch (error) {
+    toast(`清空观看历史失败：${error.message}`, "error");
+  }
+}
+
+function openItem(item, options = {}) {
   if (item.is_dir) {
     loadFolder(item.fid, item.name, state.currentFolder.fid).catch((error) => toast(`目录读取失败：${error.message}`, "error"));
     return;
@@ -316,13 +545,29 @@ function openItem(item) {
     toast("该文件不是可交给 mpv 播放的媒体文件");
     return;
   }
+  stopPlaybackTracking();
+  const resumePosition = Math.max(0, Number(options.resumePosition) || 0);
+  const duration = Math.max(0, Number(options.duration) || 0);
   tauriInvoke("mpv_play", {
     request: {
       fid: item.fid,
       subtitle_fids: fileKind(item) === "video" ? subtitleFidsFor(item) : [],
       title: item.name,
+      start_seconds: resumePosition || null,
     },
-  }).then(() => toast("已交给 mpv 播放", "success")).catch((error) => toast(`mpv 启动失败：${error}`, "error"));
+  }).then(async () => {
+    state.activePlayback = {
+      item,
+      lastPosition: resumePosition,
+      lastDuration: duration,
+      lastSavedAt: 0,
+      missingPolls: 0,
+      polling: false,
+    };
+    await persistActivePlayback(true);
+    startPlaybackTracking();
+    toast(resumePosition ? "已从上次位置继续播放" : "已交给 mpv 播放", "success");
+  }).catch((error) => toast(`mpv 启动失败：${error}`, "error"));
 }
 
 $("fileSearch").addEventListener("input", () => renderFileList());
@@ -351,6 +596,7 @@ $("openShareBtn").addEventListener("click", async () => {
   $("openShareBtn").disabled = true;
   try {
     const data = await api("/api/share/open", { method: "POST", body: JSON.stringify({ url, passcode }) });
+    stopPlaybackTracking();
     state.pwdId = data.pwd_id;
     state.stoken = data.stoken;
     state.rootItems = sortItems(data.items || []);
@@ -366,6 +612,7 @@ $("openShareBtn").addEventListener("click", async () => {
     renderFileList();
     renderBreadcrumb();
     updateSelection();
+    renderHistory();
     toast("分享已打开");
   } catch (error) {
     if (error.status === 401 || error.authRequired) {
@@ -476,5 +723,5 @@ $("shareUrl").value = shareUrlDefault;
 updateSortControl();
 applyTheme(localStorage.getItem("quark-flow-theme") || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light"));
 ensureRuntime().then((ready) => {
-  if (ready) refreshAccount().then(() => { if (state.loggedIn) renderJobs(); });
+  if (ready) refreshAccount().then(() => { if (state.loggedIn) { renderJobs(); refreshHistory(); } });
 });
