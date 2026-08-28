@@ -18,9 +18,11 @@ The login Cookie is stored only in `data/cookies.json` during repository develop
 4. Click a directory to navigate in the current window. Click a video or audio file to hand it to mpv.
 5. mpv reads the local Range proxy and renders embedded subtitles. Matching `.ass`, `.ssa`, `.srt`, and `.vtt` files in the same directory are attached automatically.
 
-## Watch history
+## Account menu, watch history, and download progress
 
-The “观看历史” strip keeps up to 100 recently played files. While mpv is running, Quark Flow polls its playback position and updates each entry's progress bar. Click an entry or its play button to navigate to the saved folder and resume from the stored position; the corresponding share must already be open in the app. History is stored locally in `data/watch_history.json` and contains no login Cookie, passcode, or signed URL.
+After login, click the avatar or nickname in the top-right corner to open the vertical account menu. “文件管理” returns to the main view, “观看历史” opens the standalone history view, and “下载进度” opens the standalone download view. Theme switching and logout are also in this menu.
+
+The watch-history view keeps up to 100 recently played files. While mpv is running, Quark Flow polls its playback position and updates each entry's progress bar. Click an entry or its play button to navigate to the saved folder and resume from the stored position; the corresponding share must already be open in the app. History is stored locally in `data/watch_history.json` and contains no login Cookie, passcode, or signed URL.
 
 ## Expired login
 
@@ -32,4 +34,4 @@ The streaming proxy transports bytes only. mpv handles the container, codec, and
 
 ## Downloads
 
-Select files in the list and click “下载选中”. File rows show full names on hover when the visible name is truncated. Download tasks continue to use the existing background download path. Playback and downloads share the login state, but playback does not save the file into Quark.
+Select files in the list and click “下载选中”; the app opens the download-progress view. It shows aggregate progress, the current file, and file-level progress for every task, and running tasks can be cancelled. File rows show full names on hover when the visible name is truncated. Download tasks continue to use the existing background download path. Playback and downloads share the login state, but playback does not save the file into Quark.
