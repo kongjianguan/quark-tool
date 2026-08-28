@@ -15,7 +15,7 @@ The current share context stores `pwd_id`, `passcode`, `stoken`, and metadata fo
 1. The Tauri WebView opens a share and receives the first directory listing.
 2. Directory navigation adds file metadata to the in-memory context.
 3. Clicking a media file invokes the Rust `mpv_play` command; clicking a directory navigates the manager in the current window.
-4. The file manager sorts directories before files by name and lets the user toggle ascending or descending order; search and selection use the same order.
+4. The file manager sorts directories before files by name and lets the user toggle ascending or descending order; search and selection use the same order. Each row shows name, size, modification date, and the last watch time for the current share item; an unwatched item displays `-`.
 5. Rust starts one local mpv process with the local `/api/share/stream/{fid}` URL. Matching `.ass`, `.ssa`, `.srt`, and `.vtt` files in the current directory are passed as external subtitle URLs.
 6. mpv sends `HEAD` and single-byte-range `GET` requests to the local proxy and renders embedded or external subtitles itself.
 7. The Rust backend obtains a fresh Quark signed URL with the current Cookie snapshot. Large requested ranges are split into bounded concurrent upstream ranges, retried on transient failures, and reassembled in order before being forwarded to mpv; small ranges use one upstream request.

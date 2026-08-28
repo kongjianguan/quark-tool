@@ -13,7 +13,7 @@ The login Cookie is stored only in `data/cookies.json` during repository develop
 ## Open and play a share
 
 1. Paste a `pan.quark.cn/s/...` share link into the top input, and enter a passcode if needed.
-2. Click “打开分享”. The full-width file manager shows the current directory and breadcrumb navigation.
+2. Click “打开分享”. The full-width file manager shows the current directory and breadcrumb navigation. Each row includes the last watch time for that item; an item without a history record shows `-`.
 3. Use “名称排序” to toggle ascending or descending name order. Directories remain before files.
 4. Click a directory to navigate in the current window. Click a video or audio file to hand it to mpv.
 5. mpv reads the local Range proxy and renders embedded subtitles. Matching `.ass`, `.ssa`, `.srt`, and `.vtt` files in the same directory are attached automatically.
