@@ -10,7 +10,7 @@ The tool needs to browse a hierarchical Quark share and play media in Chrome wit
 
 ## Decision
 
-The application keeps the existing local FastAPI service and exposes `/api/share/stream/{fid}` as a local HTTP Range proxy. The server stores the current share metadata, obtains signed URLs with `QuarkClient`, refreshes `__puus` and the share token when necessary, and keeps the Cookie snapshot server-side. The proxy emits `HEAD`, `206`, `Content-Range`, and `Accept-Ranges` responses for mpv and other compatible clients; GET streams use chunked transfer so an upstream disconnect can end without a protocol-length error, while `HEAD` reports the exact `Content-Length`. Large client ranges use bounded concurrent upstream ranges, ordered reassembly, transient-part retries, and cancellation when a newer request for the same file arrives. The default playback window uses `128 KiB` parts and up to `64` workers; the chunk, worker, and retry defaults are configurable with `QUARK_STREAM_CHUNK_BYTES`, `QUARK_STREAM_WORKERS`, and `QUARK_STREAM_RETRIES`.
+The application exposes `/api/share/stream/{fid}` through its embedded Rust/Axum HTTP backend as a local HTTP Range proxy. The backend stores the current share metadata, obtains signed URLs with `QuarkClient`, refreshes `__puus` and the share token when necessary, and keeps the Cookie snapshot server-side. The proxy emits `HEAD`, `206`, `Content-Range`, and `Accept-Ranges` responses for mpv and other compatible clients. Large client ranges use bounded concurrent upstream ranges, ordered reassembly, and transient-part retries. The default playback window uses `128 KiB` parts and up to `64` workers; the chunk, worker, and retry defaults are configurable with `QUARK_STREAM_CHUNK_BYTES`, `QUARK_STREAM_WORKERS`, and `QUARK_STREAM_RETRIES`.
 
 The file-manager UI remains a Miuix-inspired full-width static HTML/CSS/JavaScript surface. The directory tree and embedded player cards are intentionally omitted to give the filename column the available width. Directories are sorted before files by name, and the “名称排序” control toggles ascending or descending order for the current view, search results, and selection. In the Tauri desktop shell, clicking a directory navigates in the current window and clicking a media file invokes the Rust mpv session; the browser-only debug page does not open a media tab. Every visible file field has independent hover feedback, and long names retain a native full-name tooltip. The visual system uses MiSans-first typography, restrained surfaces, orange action color, rounded cards, light/dark themes, keyboard focus states, and reduced-motion support. No runtime UI framework is required for the current single-page surface.
 
@@ -20,9 +20,7 @@ The manager also renders a compact watch-history strip backed by the local `/api
 
 **Direct Quark URL in the `<video>` element.** Rejected because the signed URL and its Cookie snapshot are short-lived credentials that would be exposed to the browser and would not provide a reliable refresh boundary.
 
-**WebDAV or a virtual drive as the first implementation.** Rejected for the initial playback path because WebDAV and filesystem adapters add metadata and random-access behavior before the browser Range contract has been validated. They remain an extension after HTTP playback is stable.
-
-**Immediate Rust rewrite.** Rejected for this increment because the existing Python client already owns login, share listing, and URL signing. Rust remains a suitable later proxy implementation if concurrent viewers or sustained throughput justify the migration.
+**WebDAV or a virtual drive as the first implementation.** Rejected for the initial playback path because WebDAV and filesystem adapters add metadata and random-access behavior before the HTTP Range contract has been validated. They remain an extension after HTTP playback is stable.
 
 ## Consequences
 
@@ -40,3 +38,4 @@ The stream endpoint is verified with a logged-in share context, a `HEAD` request
 - [Streaming subsystem reference](../../../../docs/subsystems/streaming.md)
 - [Browser playback guide](../../../../docs/user/guide/streaming.md)
 - [mpv desktop playback decision](2026-08-27-mpv-native-playback.md)
+- [Rust backend and single-app decision](2026-08-28-rust-backend-single-app.md)

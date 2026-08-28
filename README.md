@@ -12,17 +12,7 @@ pnpm install
 pnpm tauri dev
 ```
 
-Tauri 会自动启动本地 FastAPI 服务；首次使用前先运行一次 `./run.sh`，让仓库创建 `.venv` 并安装 Python 依赖。
-
-只想调试 Web/API 服务时：
-
-```bash
-./run.sh
-```
-
-访问 http://127.0.0.1:8321。这个调试页面只提供文件浏览和 API 验证，媒体播放需要桌面壳中的 mpv。
-
-首次运行会自动创建 `.venv` 并安装依赖（fastapi / uvicorn / httpx / qrcode / pillow）。
+Tauri 会在应用内启动 Rust/Axum backend；`./run.sh` 是 `pnpm tauri dev` 的快捷入口。桌面路径不需要 Python runtime。backend 在 `http://127.0.0.1:8321` 提供前端和 mpv 使用的本地接口。
 
 ## 使用流程
 
@@ -37,15 +27,15 @@ Tauri 会自动启动本地 FastAPI 服务；首次使用前先运行一次 `./r
 - 分享列表：`drive.quark.cn/1/clouddrive/share/sharepage/token` + `share/sharepage/detail`（分页）。
 - 直链：`drive.quark.cn/1/clouddrive/file/download`，携带 `pwd_id / stoken / fids_token`；受限时转存到 `quark-dl-<任务ID>` 临时目录后下载并自动清理。
 - 会话 Cookie：登录后会请求 `/config` 获取 `__puus`（服务端只在请求缺失它时才下发）；直链签名绑定取链时的完整 Cookie 快照，下载时必须原样携带该快照，否则 OSS 回调会返回 403 `require login [auth miss]`。
-- 下载：`httpx` 流式下载，默认 3 并发，带进度和取消。
-- 流媒体：`app/streaming.py` 保持 Quark 签名和 Cookie 在服务端，向 mpv 提供 `HEAD`/`Range`/`206` 响应；签名或登录态失效时自动刷新并重试。
-- 桌面壳：Tauri 2 + Rust，负责启动本地 FastAPI 和 mpv 子进程；Rust 命令只接受本地分享文件标识。
+- 下载：Rust `reqwest` 流式下载，带进度和取消；分享直链受限时自动转存并清理临时文件。
+- 流媒体：`src-tauri/src/backend.rs` 保持 Quark 签名和 Cookie 在 backend 内，向 mpv 提供 `HEAD`/`Range`/`206` 响应；签名或登录态失效时自动刷新并重试。
+- 桌面壳：Tauri 2 + Rust，内嵌 Axum backend 并管理 mpv 子进程；Rust command 只接受本地分享文件标识。
 - 界面：原生 HTML/CSS/JavaScript，使用 Miuix-inspired 文件管理器布局，不引入运行时 UI 框架。
 
 ## 已知限制
 
 - **分享页直链有大小限制**（实测未登录时大文件返回 `23018 download file size limit`），登录后仍可能受限，此时会走转存兜底。
-- 当前桌面路径不做转码，容器、编码和字幕由 mpv 处理。
+- 当前桌面路径不做转码，容器、编码和字幕由 mpv 处理；mpv 是外部依赖，不打进应用包。
 - 转存兜底需要已登录，且会在你的网盘根目录短暂创建 `quark-dl-xxx` 临时文件夹，任务结束后自动删除。
 - 当前只支持勾选“文件”下载，文件夹需要进入后逐层勾选（不做整目录递归）。
 - 接口为逆向自网页/油猴脚本，夸克改版后可能失效，需按错误信息调整。

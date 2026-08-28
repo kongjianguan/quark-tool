@@ -6,13 +6,11 @@ English | [中文](local-development.zh.md)
 
 ```sh
 cd /Users/he/workspace/git_repo/quark-tool
-./run.sh
-# Stop the server with Ctrl-C after dependencies are installed.
 pnpm install
-pnpm tauri dev
+./run.sh
 ```
 
-Run `./run.sh` once to create `.venv` and install Python dependencies, then stop that server before starting Tauri. The Tauri shell starts the local FastAPI service. For API-only debugging, keep `./run.sh` running and use `http://127.0.0.1:8321`.
+`./run.sh` starts `pnpm tauri dev`. The Tauri shell starts the local Rust backend on `http://127.0.0.1:8321`; no Python runtime is needed by the desktop path. For API-only debugging, keep the desktop app running and use the same local URL.
 
 ## Verify the streaming protocol
 

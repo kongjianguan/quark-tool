@@ -4,8 +4,8 @@
 
 ## 开发入口
 
-- 使用 `./run.sh` 启动本地 FastAPI 服务。
-- `requirements.txt` 是 Python 依赖真源；本仓库没有前端运行时包管理器。
+- 使用 `./run.sh` 启动本地 Tauri 应用；Rust backend 在应用内监听 `127.0.0.1:8321`。
+- 前端使用 `pnpm` 管理依赖；`requirements.txt` 仅保留给 Python 兼容代码和测试，不参与桌面应用启动。
 - 登录 Cookie 只放在 `data/cookies.json`，该文件已被 `.gitignore` 排除，禁止提交。
 - 流媒体协议和目录边界见 [`docs/architecture.md`](docs/architecture.md) 与 [`docs/subsystems/streaming.md`](docs/subsystems/streaming.md)。
 - 文档库规则见 [`docs/AGENTS.md`](docs/AGENTS.md)；每个非机械架构或行为变更都要同步 Agent Note。

@@ -4,12 +4,11 @@ English | [中文](streaming.zh.md)
 
 ## Prepare
 
-1. Install Rust, Node.js, pnpm, Python dependencies, and mpv.
-2. Run `./run.sh` once from the repository root to create `.venv` and install the Python dependencies.
-3. Run `pnpm install`, then `pnpm tauri dev` to start the desktop app. Tauri starts the local FastAPI service automatically.
+1. Install Rust, Node.js, pnpm, and mpv.
+2. Run `pnpm install`, then `pnpm tauri dev` (or `./run.sh`) to start the desktop app. Tauri starts the local Rust backend inside the application.
 4. If the top badge still says “未登录”, click “扫码登录夸克” and complete the login with the Quark app. A valid `data/cookies.json` session is reused directly by the service.
 
-The login Cookie is stored only in `data/cookies.json`. Neither the Tauri WebView nor mpv receives the Quark Cookie or a raw Quark signed URL.
+The login Cookie is stored only in `data/cookies.json` during repository development, or the platform app-data directory in a packaged build. Neither the Tauri WebView nor mpv receives the Quark Cookie or a raw Quark signed URL.
 
 ## Open and play a share
 
