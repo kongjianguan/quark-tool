@@ -10,7 +10,7 @@ Status: implemented
 
 ## Decision
 
-应用继续使用现有的本地 FastAPI 服务，并通过 `/api/share/stream/{fid}` 暴露本地 HTTP Range 代理。服务端保存当前分享元数据，使用 `QuarkClient` 获取签名 URL，在需要时刷新 `__puus` 和分享 token，并将 Cookie 快照留在服务端。代理为 mpv 和其他兼容客户端返回 `HEAD`、`206`、`Content-Range` 和 `Accept-Ranges` 响应；GET 流使用 chunked 传输，使上游断开时可以无协议长度错误地结束，`HEAD` 仍报告精确的 `Content-Length`。较大的客户端范围会使用有上限的并发上游 Range、按顺序重新组装和临时分片重试，同一文件有更新请求时会取消旧窗口。分片大小、并发数和重试次数可通过 `QUARK_STREAM_CHUNK_BYTES`、`QUARK_STREAM_WORKERS` 与 `QUARK_STREAM_RETRIES` 配置。
+应用继续使用现有的本地 FastAPI 服务，并通过 `/api/share/stream/{fid}` 暴露本地 HTTP Range 代理。服务端保存当前分享元数据，使用 `QuarkClient` 获取签名 URL，在需要时刷新 `__puus` 和分享 token，并将 Cookie 快照留在服务端。代理为 mpv 和其他兼容客户端返回 `HEAD`、`206`、`Content-Range` 和 `Accept-Ranges` 响应；GET 流使用 chunked 传输，使上游断开时可以无协议长度错误地结束，`HEAD` 仍报告精确的 `Content-Length`。较大的客户端范围会使用有上限的并发上游 Range、按顺序重新组装和临时分片重试，同一文件有更新请求时会取消旧窗口。默认播放窗口使用 `128 KiB` 分片和最多 `64` 个 worker；分片大小、并发数和重试次数可通过 `QUARK_STREAM_CHUNK_BYTES`、`QUARK_STREAM_WORKERS` 与 `QUARK_STREAM_RETRIES` 配置。
 
 文件管理器界面仍是 Miuix-inspired 全宽静态 HTML/CSS/JavaScript 页面。为给文件名列保留宽度，目录树和嵌入式播放器卡片会省略。目录按名称排在文件前面，“名称排序”控件可切换当前视图、搜索结果和选择操作使用的升序或降序。在 Tauri 桌面壳中，点击目录在当前窗口导航，点击媒体文件调用 Rust mpv 会话；仅用于浏览器调试的页面不会打开媒体标签页。每个可见文件字段都有独立的 hover 反馈，长文件名保留原生完整名称提示。视觉系统以 MiSans 优先字体、克制的表面层、橙色操作色、圆角卡片、明暗主题、键盘焦点状态和 reduced-motion 支持为基础。当前单页界面不需要运行时 UI 框架。
 

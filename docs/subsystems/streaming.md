@@ -10,7 +10,7 @@ English | [中文](streaming.zh.md)
 
 Successful range responses are `206` with `Content-Range`, `Accept-Ranges: bytes`, and an inferred `Content-Type`. GET streams use chunked transfer instead of declaring a fixed `Content-Length`, so an upstream disconnect can terminate cleanly and let mpv retry; the `HEAD` endpoint still returns the exact length. Non-range responses preserve the upstream status while adding the media headers needed by the player.
 
-For a requested range of at least `512 KiB`, `StreamManager` splits the request into `256 KiB` upstream ranges, fetches up to `16` parts concurrently (capped at `32`), retries transient part failures up to three attempts with backoff, and yields the parts back in byte order. Smaller ranges stay on the single-request path. A new request for the same file cancels the previous parallel window. The bounded part window keeps memory proportional to the active connection count; `QUARK_STREAM_CHUNK_BYTES`, `QUARK_STREAM_WORKERS`, and `QUARK_STREAM_RETRIES` can lower the defaults when an upstream service or local network needs less concurrency.
+For a requested range of at least `256 KiB`, `StreamManager` splits the request into `128 KiB` upstream ranges, fetches up to `64` parts concurrently, retries transient part failures up to three attempts with backoff, and yields the parts back in byte order. Smaller ranges stay on the single-request path. A new request for the same file cancels the previous parallel window. The bounded part window keeps memory proportional to the active connection count; `QUARK_STREAM_CHUNK_BYTES`, `QUARK_STREAM_WORKERS`, and `QUARK_STREAM_RETRIES` can lower the defaults when an upstream service or local network needs less concurrency.
 
 ## Authentication lifecycle
 

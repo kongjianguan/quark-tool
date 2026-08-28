@@ -49,7 +49,7 @@ class QuarkClient:
         self.http = httpx.Client(
             timeout=30,
             follow_redirects=True,
-            limits=httpx.Limits(max_connections=96, max_keepalive_connections=64),
+            limits=httpx.Limits(max_connections=128, max_keepalive_connections=96),
             headers={
                 "User-Agent": UA_WEB,
                 "Accept": "application/json, text/plain, */*",
