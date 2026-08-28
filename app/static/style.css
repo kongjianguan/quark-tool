@@ -264,3 +264,13 @@ button:focus-visible, input:focus-visible, video:focus-visible { outline: 3px so
   .download-file-row { grid-template-columns: 45px minmax(0, 1fr) 74px; }
   .download-file-bar { grid-column: 2 / -1; }
 }
+
+/* The last-watched field is kept beside the file metadata so its placeholder
+   and relative timestamp can be scanned without opening the history view. */
+.file-list-head, .file-row { grid-template-columns: minmax(0, 1fr) 88px 112px 118px; }
+.file-size, .file-date, .file-last-watched { color: var(--muted); font-size: 11px; white-space: nowrap; }
+
+@media (max-width: 720px) {
+  .file-list-head, .file-row { grid-template-columns: minmax(0, 1fr) 55px 90px; }
+  .file-list-head span:nth-child(3), .file-row .file-date { display: none; }
+}

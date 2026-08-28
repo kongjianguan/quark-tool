@@ -341,10 +341,12 @@ function renderFileList(items = state.currentItems) {
     const row = document.createElement("div");
     row.className = `file-row ${item.is_dir ? "is-folder" : ""} ${state.selected.has(item.fid) ? "selected" : ""}`;
     row.tabIndex = 0;
-    row.setAttribute("aria-label", `${item.is_dir ? "打开目录" : "交给 mpv 播放"}：${item.name}`);
+    const lastWatched = lastWatchedLabel(item);
+    row.setAttribute("aria-label", `${item.is_dir ? "打开目录" : "交给 mpv 播放"}：${item.name}，上一次观看时间：${lastWatched}`);
     const check = item.is_dir ? "" : `<input class="file-check" type="checkbox" ${state.selected.has(item.fid) ? "checked" : ""} aria-label="选择 ${escapeHtml(item.name)}">`;
     const encodedName = escapeHtml(item.name);
-    row.innerHTML = `<div class="file-name-cell file-field" title="${encodedName}"><span class="row-check">${check}</span><span class="file-icon kind-${fileKind(item)}">${iconFor(item)}</span><span class="file-name" title="${encodedName}" data-tooltip="${encodedName}">${encodedName}</span></div><span class="file-size file-field" title="${item.is_dir ? "目录" : fmtSize(item.size)}">${item.is_dir ? "目录" : fmtSize(item.size)}</span><span class="file-date file-field" title="${fmtDate(item.updated_at)}">${fmtDate(item.updated_at)}</span>`;
+    const watchedTitle = lastWatched === "-" ? "尚未观看" : lastWatched;
+    row.innerHTML = `<div class="file-name-cell file-field" title="${encodedName}"><span class="row-check">${check}</span><span class="file-icon kind-${fileKind(item)}">${iconFor(item)}</span><span class="file-name" title="${encodedName}" data-tooltip="${encodedName}">${encodedName}</span></div><span class="file-size file-field" title="${item.is_dir ? "目录" : fmtSize(item.size)}">${item.is_dir ? "目录" : fmtSize(item.size)}</span><span class="file-date file-field" title="${fmtDate(item.updated_at)}">${fmtDate(item.updated_at)}</span><span class="file-last-watched file-field" title="${watchedTitle}">${lastWatched}</span>`;
     row.addEventListener("click", (event) => {
       if (event.target.closest("input")) return;
       openItem(item);
@@ -401,6 +403,13 @@ function fmtHistoryTime(value) {
   if (elapsed < 3600000) return `${Math.floor(elapsed / 60000)} 分钟前`;
   if (elapsed < 86400000) return `${Math.floor(elapsed / 3600000)} 小时前`;
   return fmtDate(numeric);
+}
+
+function lastWatchedLabel(item) {
+  if (!item?.fid) return "-";
+  const shareId = String(state.pwdId || "");
+  const entry = state.history.find((candidate) => String(candidate?.fid || "") === String(item.fid) && String(candidate?.pwd_id || "") === shareId);
+  return entry && Number(entry.updated_at) > 0 ? fmtHistoryTime(entry.updated_at) : "-";
 }
 
 function currentFolderPath() {
@@ -475,6 +484,7 @@ async function refreshHistory() {
     const data = await api("/api/history");
     state.history = Array.isArray(data) ? data : [];
     renderHistory();
+    if (state.currentItems.length) renderFileList();
   } catch {
     // History is local metadata; an unavailable endpoint should not hide the file manager.
   }
@@ -502,6 +512,7 @@ async function saveHistoryEntry(item, position, duration, quiet = true) {
     });
     state.history = [saved, ...state.history.filter((entry) => historyKey(entry) !== historyKey(saved))];
     renderHistory();
+    if (state.currentItems.length) renderFileList();
     return saved;
   } catch (error) {
     if (!quiet) toast(`观看历史保存失败：${error.message}`, "error");
@@ -589,6 +600,7 @@ async function removeHistory(entry) {
     await api(`/api/history/${encodeURIComponent(entry.fid)}${query}`, { method: "DELETE" });
     state.history = state.history.filter((candidate) => historyKey(candidate) !== historyKey(entry));
     renderHistory();
+    if (state.currentItems.length) renderFileList();
   } catch (error) {
     toast(`移除观看记录失败：${error.message}`, "error");
   }
@@ -600,6 +612,7 @@ async function clearHistory() {
     await api("/api/history", { method: "DELETE" });
     state.history = [];
     renderHistory();
+    if (state.currentItems.length) renderFileList();
   } catch (error) {
     toast(`清空观看历史失败：${error.message}`, "error");
   }
