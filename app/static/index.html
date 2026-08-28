@@ -19,8 +19,25 @@
       </div>
       <div class="top-actions">
         <span id="sessionBadge" class="status-badge status-offline"><span class="status-dot"></span>未登录</span>
-        <button id="themeBtn" class="icon-button" type="button" title="切换主题" aria-label="切换主题">◐</button>
-        <button id="logoutBtn" class="text-button hidden" type="button">退出</button>
+        <button id="accountBtn" class="account-trigger hidden" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="accountMenu">
+          <span id="accountAvatar" class="account-avatar" aria-hidden="true">夸</span>
+          <span id="accountName" class="account-name">夸克用户</span>
+          <span class="account-caret" aria-hidden="true">⌄</span>
+        </button>
+        <div id="accountMenu" class="account-menu hidden" role="menu" aria-label="账户菜单">
+          <div class="account-menu-head"><span id="menuAvatar" class="account-avatar account-avatar-small" aria-hidden="true">夸</span><div><strong id="menuAccountName">夸克用户</strong><span>已登录</span></div></div>
+          <div class="account-menu-list">
+            <button class="account-menu-item" type="button" role="menuitem" data-view="files"><span class="menu-item-icon" aria-hidden="true">⌂</span><span>文件管理</span></button>
+            <button class="account-menu-item" type="button" role="menuitem" data-view="history"><span class="menu-item-icon" aria-hidden="true">◷</span><span>观看历史</span></button>
+            <button class="account-menu-item" type="button" role="menuitem" data-view="downloads"><span class="menu-item-icon" aria-hidden="true">⇩</span><span>下载进度</span></button>
+          </div>
+          <div class="account-menu-divider" aria-hidden="true"></div>
+          <button id="themeMenuBtn" class="account-menu-item menu-toggle" type="button" role="menuitem" aria-label="切换主题">
+            <span><span class="menu-item-icon" aria-hidden="true">◐</span><span>主题</span></span>
+            <span id="themeMenuValue" class="menu-toggle-value">深色</span>
+          </button>
+          <button id="logoutBtn" class="account-menu-item menu-danger" type="button" role="menuitem"><span class="menu-item-icon" aria-hidden="true">↪</span><span>退出登录</span></button>
+        </div>
       </div>
     </header>
 
@@ -55,53 +72,68 @@
       </section>
 
       <section id="workspace" class="workspace hidden">
-        <div class="workspace-toolbar">
-          <div class="share-input-wrap">
-            <span class="link-glyph" aria-hidden="true">↗</span>
-            <input id="shareUrl" type="url" autocomplete="off" placeholder="粘贴 pan.quark.cn/s/… 分享链接">
-            <input id="sharePwd" class="passcode-input" type="text" autocomplete="off" placeholder="提取码">
-            <button id="openShareBtn" class="accent-button compact" type="button">打开分享</button>
-          </div>
-          <div id="shareInfo" class="toolbar-note">还没有打开分享</div>
-        </div>
-
-        <div class="file-manager-layout">
-          <section class="file-pane panel-surface" aria-label="文件列表">
-            <div class="pane-heading file-heading">
-              <div class="heading-with-back">
-                <button id="backBtn" class="small-icon-button" type="button" title="返回上级" aria-label="返回上级">‹</button>
-                <div><span id="currentType" class="section-kicker">SHARE</span><h2 id="currentFolderName">选择一个目录</h2></div>
-              </div>
-              <div class="view-actions">
-                <button id="sortNameBtn" class="subtle-button" type="button" data-sort-direction="asc" aria-label="按名称升序排列，点击切换为降序" title="按名称升序排列">名称排序 <span id="sortNameIndicator" aria-hidden="true">↑</span></button>
-                <button id="refreshFolderBtn" class="small-icon-button" type="button" title="刷新目录" aria-label="刷新目录">↻</button>
-                <button id="selectAllBtn" class="subtle-button" type="button">全选文件</button>
-                <button id="clearSelBtn" class="subtle-button" type="button">清空</button>
-              </div>
+        <section id="filesView" class="workspace-view" aria-label="文件管理">
+          <div class="workspace-toolbar">
+            <div class="share-input-wrap">
+              <span class="link-glyph" aria-hidden="true">↗</span>
+              <input id="shareUrl" type="url" autocomplete="off" placeholder="粘贴 pan.quark.cn/s/… 分享链接">
+              <input id="sharePwd" class="passcode-input" type="text" autocomplete="off" placeholder="提取码">
+              <button id="openShareBtn" class="accent-button compact" type="button">打开分享</button>
             </div>
-            <div class="breadcrumb" id="breadcrumb"></div>
-            <div class="file-tools">
-              <label class="search-field"><span>⌕</span><input id="fileSearch" type="search" placeholder="筛选当前目录"></label>
-              <span id="selCount" class="selection-count">0 项已选</span>
-              <button id="downloadBtn" class="subtle-button" type="button" disabled>下载选中</button>
-            </div>
-            <div class="file-list-head"><span>名称</span><span>大小</span><span>修改时间</span></div>
-            <div id="fileList" class="file-list"></div>
-            <div id="filesHint" class="empty-state hidden"><span class="empty-icon">⌁</span><p>这里还没有文件</p></div>
-          </section>
-        </div>
-
-        <section class="history-strip panel-surface" aria-label="观看历史">
-          <div class="history-strip-heading">
-            <div class="strip-title"><span class="section-kicker">RECENT</span><strong>观看历史</strong><span id="historySummary" class="muted-label">暂无记录</span></div>
-            <button id="clearHistoryBtn" class="small-icon-button" type="button" title="清空观看历史" aria-label="清空观看历史" disabled>×</button>
+            <div id="shareInfo" class="toolbar-note">还没有打开分享</div>
           </div>
-          <div id="historyBox" class="history-list"><div class="history-empty">打开媒体文件后，观看进度会显示在这里</div></div>
+
+          <div class="file-manager-layout">
+            <section class="file-pane panel-surface" aria-label="文件列表">
+              <div class="pane-heading file-heading">
+                <div class="heading-with-back">
+                  <button id="backBtn" class="small-icon-button" type="button" title="返回上级" aria-label="返回上级">‹</button>
+                  <div><span id="currentType" class="section-kicker">SHARE</span><h2 id="currentFolderName">选择一个目录</h2></div>
+                </div>
+                <div class="view-actions">
+                  <button id="sortNameBtn" class="subtle-button" type="button" data-sort-direction="asc" aria-label="按名称升序排列，点击切换为降序" title="按名称升序排列">名称排序 <span id="sortNameIndicator" aria-hidden="true">↑</span></button>
+                  <button id="refreshFolderBtn" class="small-icon-button" type="button" title="刷新目录" aria-label="刷新目录">↻</button>
+                  <button id="selectAllBtn" class="subtle-button" type="button">全选文件</button>
+                  <button id="clearSelBtn" class="subtle-button" type="button">清空</button>
+                </div>
+              </div>
+              <div class="breadcrumb" id="breadcrumb"></div>
+              <div class="file-tools">
+                <label class="search-field"><span>⌕</span><input id="fileSearch" type="search" placeholder="筛选当前目录"></label>
+                <span id="selCount" class="selection-count">0 项已选</span>
+                <button id="downloadBtn" class="subtle-button" type="button" disabled>下载选中</button>
+              </div>
+              <div class="file-list-head"><span>名称</span><span>大小</span><span>修改时间</span></div>
+              <div id="fileList" class="file-list"></div>
+              <div id="filesHint" class="empty-state hidden"><span class="empty-icon">⌁</span><p>这里还没有文件</p></div>
+            </section>
+          </div>
         </section>
 
-        <section class="download-strip panel-surface" aria-label="下载任务">
-          <div class="strip-title"><span class="section-kicker">ACTIVITY</span><strong>下载任务</strong><span id="jobSummary" class="muted-label">暂无任务</span></div>
-          <div id="jobsBox" class="jobs-inline"><span class="muted-label">选择文件后可下载到本机</span></div>
+        <section id="historyView" class="workspace-view hidden" aria-labelledby="historyViewTitle">
+          <div class="standalone-view panel-surface">
+            <div class="standalone-heading">
+              <div><span class="section-kicker">RECENT</span><h1 id="historyViewTitle">观看历史</h1><span id="historySummary" class="muted-label">暂无记录</span></div>
+              <div class="standalone-actions">
+                <button id="backToFilesFromHistory" class="small-icon-button" type="button" title="返回文件管理" aria-label="返回文件管理">‹</button>
+                <button id="clearHistoryBtn" class="small-icon-button" type="button" title="清空观看历史" aria-label="清空观看历史" disabled>×</button>
+              </div>
+            </div>
+            <div id="historyBox" class="history-list"><div class="history-empty">打开媒体文件后，观看进度会显示在这里</div></div>
+          </div>
+        </section>
+
+        <section id="downloadsView" class="workspace-view hidden" aria-labelledby="downloadsViewTitle">
+          <div class="standalone-view panel-surface">
+            <div class="standalone-heading">
+              <div><span class="section-kicker">ACTIVITY</span><h1 id="downloadsViewTitle">下载进度</h1><span id="jobSummary" class="muted-label">暂无任务</span></div>
+              <div class="standalone-actions">
+                <button id="backToFilesFromDownloads" class="small-icon-button" type="button" title="返回文件管理" aria-label="返回文件管理">‹</button>
+                <button id="refreshJobsBtn" class="small-icon-button" type="button" title="刷新下载进度" aria-label="刷新下载进度">↻</button>
+              </div>
+            </div>
+            <div id="jobsBox" class="jobs-list"><div class="history-empty">选择文件后可下载到本机</div></div>
+          </div>
         </section>
       </section>
     </main>

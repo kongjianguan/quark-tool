@@ -19,6 +19,8 @@ const state = {
   folderMeta: new Map(),
   selected: new Map(),
   sortNameDirection: "asc",
+  activeView: "files",
+  nickname: "夸克用户",
   loginPoll: null,
   jobsTimer: null,
   history: [],
@@ -105,14 +107,56 @@ function toast(message, tone = "normal") {
   state.toastTimer = setTimeout(() => box.classList.remove("visible"), 3600);
 }
 
+function nicknameInitial(nickname) {
+  return Array.from(String(nickname || "夸克用户").trim())[0] || "夸";
+}
+
+function closeAccountMenu() {
+  const menu = $("accountMenu");
+  const trigger = $("accountBtn");
+  if (!menu || !trigger) return;
+  menu.classList.add("hidden");
+  trigger.setAttribute("aria-expanded", "false");
+}
+
+function setView(view = "files") {
+  const views = { files: "filesView", history: "historyView", downloads: "downloadsView" };
+  const nextView = views[view] ? view : "files";
+  state.activeView = nextView;
+  for (const [name, id] of Object.entries(views)) $(id)?.classList.toggle("hidden", name !== nextView);
+  document.querySelectorAll(".account-menu-item[data-view]").forEach((item) => {
+    const active = item.dataset.view === nextView;
+    item.classList.toggle("active", active);
+    if (active) item.setAttribute("aria-current", "page");
+    else item.removeAttribute("aria-current");
+  });
+  if (nextView === "history") renderHistory();
+  if (nextView === "downloads") renderJobs();
+}
+
 function setLoggedIn(loggedIn, nickname = "夸克用户") {
   state.loggedIn = loggedIn;
+  state.nickname = loggedIn ? String(nickname || "夸克用户") : "夸克用户";
   const badge = $("sessionBadge");
   badge.className = `status-badge ${loggedIn ? "status-online" : "status-offline"}`;
-  badge.innerHTML = `<span class="status-dot"></span>${loggedIn ? escapeHtml(nickname) : "未登录"}`;
-  $("logoutBtn").classList.toggle("hidden", !loggedIn);
+  badge.innerHTML = `<span class="status-dot"></span>${loggedIn ? escapeHtml(state.nickname) : "未登录"}`;
+  badge.classList.toggle("hidden", loggedIn);
+  $("accountBtn").classList.toggle("hidden", !loggedIn);
+  $("accountName").textContent = state.nickname;
+  $("menuAccountName").textContent = state.nickname;
+  $("accountAvatar").textContent = nicknameInitial(state.nickname);
+  $("menuAvatar").textContent = nicknameInitial(state.nickname);
   $("loginPanel").classList.toggle("hidden", loggedIn);
   $("workspace").classList.toggle("hidden", !loggedIn);
+  if (loggedIn) setView(state.activeView);
+  if (!loggedIn) {
+    closeAccountMenu();
+    setView("files");
+    if (state.jobsTimer) {
+      clearInterval(state.jobsTimer);
+      state.jobsTimer = null;
+    }
+  }
 }
 
 async function refreshAccount() {
@@ -167,6 +211,31 @@ $("loginBtn").addEventListener("click", async () => {
 $("qrCloseBtn").addEventListener("click", closeQr);
 $("qrBox").addEventListener("click", (event) => { if (event.target === $("qrBox")) closeQr(); });
 
+$("accountBtn").addEventListener("click", (event) => {
+  event.stopPropagation();
+  const menu = $("accountMenu");
+  const isOpen = !menu.classList.contains("hidden");
+  if (isOpen) closeAccountMenu();
+  else {
+    menu.classList.remove("hidden");
+    $("accountBtn").setAttribute("aria-expanded", "true");
+  }
+});
+
+document.querySelectorAll(".account-menu-item[data-view]").forEach((item) => {
+  item.addEventListener("click", () => {
+    setView(item.dataset.view);
+    closeAccountMenu();
+  });
+});
+
+document.addEventListener("click", (event) => {
+  if (!event.target.closest(".top-actions")) closeAccountMenu();
+});
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape") closeAccountMenu();
+});
+
 $("logoutBtn").addEventListener("click", async () => {
   try {
     await api("/api/logout", { method: "POST", body: "{}" });
@@ -181,6 +250,9 @@ $("logoutBtn").addEventListener("click", async () => {
 });
 
 $("clearHistoryBtn").addEventListener("click", clearHistory);
+$("backToFilesFromHistory").addEventListener("click", () => setView("files"));
+$("backToFilesFromDownloads").addEventListener("click", () => setView("files"));
+$("refreshJobsBtn").addEventListener("click", () => renderJobs());
 
 function rememberItems(items, parent) {
   const list = sortItems(items);
@@ -495,6 +567,7 @@ async function resumeHistory(entry) {
     toast("请先打开这条记录对应的分享链接");
     return;
   }
+  setView("files");
   try {
     await loadFolder("0", state.rootName || "分享根目录", null);
     let parent = "0";
@@ -642,39 +715,91 @@ $("downloadBtn").addEventListener("click", async () => {
   try {
     await api("/api/download/start", { method: "POST", body: JSON.stringify({ files }) });
     toast(`已加入 ${files.length} 个下载任务`, "success");
-    pollJobs();
+    setView("downloads");
   } catch (error) {
     toast(`下载任务创建失败：${error.message}`, "error");
   }
 });
 
-async function renderJobs() {
+function downloadStatusLabel(status) {
+  return { running: "下载中", finished: "已完成", cancelled: "已取消", error: "失败" }[status] || "等待中";
+}
+
+function downloadPercent(job) {
+  const total = Math.max(0, Number(job?.total) || 0);
+  const done = Math.max(0, Number(job?.done) || 0);
+  if (job?.status === "finished") return 100;
+  return total ? Math.min(100, done / total * 100) : 0;
+}
+
+function fileDownloadStatusLabel(status) {
+  return { downloading: "下载中", done: "完成", error: "失败" }[status] || "等待中";
+}
+
+function fileDownloadPercent(file) {
+  if (file?.status === "done") return 100;
+  const total = Math.max(0, Number(file?.size) || 0);
+  const downloaded = Math.max(0, Number(file?.downloaded) || 0);
+  return total ? Math.min(100, downloaded / total * 100) : 0;
+}
+
+async function cancelDownload(jobId) {
   try {
-    const jobs = await api("/api/downloads");
-    const box = $("jobsBox");
+    await api("/api/downloads/cancel", { method: "POST", body: JSON.stringify({ job_id: jobId }) });
+    toast("已请求取消下载");
+    await renderJobs();
+  } catch (error) {
+    toast(`取消下载失败：${error.message}`, "error");
+  }
+}
+
+async function renderJobs() {
+  const box = $("jobsBox");
+  if (!box) return;
+  try {
+    const data = await api("/api/downloads");
+    const jobs = (Array.isArray(data) ? data : []).sort((left, right) => String(right.started_at || "").localeCompare(String(left.started_at || "")));
     box.innerHTML = "";
     if (!jobs.length) {
-      box.innerHTML = '<span class="muted-label">选择文件后可下载到本机</span>';
+      box.innerHTML = '<div class="empty-state compact-empty"><span class="empty-icon">⇩</span><p>选择文件后可下载到本机</p></div>';
       $("jobSummary").textContent = "暂无任务";
+      if (state.jobsTimer) { clearInterval(state.jobsTimer); state.jobsTimer = null; }
       return;
     }
     const running = jobs.filter((job) => job.status === "running").length;
     $("jobSummary").textContent = running ? `${running} 个任务进行中` : `${jobs.length} 个任务`;
-    for (const job of jobs.slice(0, 3)) {
-      const pct = job.total ? Math.min(100, job.done / job.total * 100) : 0;
-      const item = document.createElement("div");
-      item.className = "job-pill";
-      item.innerHTML = `<span class="job-pill-dot ${job.status === "running" ? "running" : ""}"></span><span class="job-pill-name">#${escapeHtml(job.id)}</span><span class="job-pill-progress">${pct.toFixed(0)}% · ${escapeHtml(job.status)}</span><span class="job-pill-bar"><i style="width:${pct}%"></i></span>`;
+    for (const job of jobs) {
+      const pct = downloadPercent(job);
+      const files = Array.isArray(job.files) ? job.files : [];
+      const fileMarkup = files.slice(0, 12).map((file) => {
+        const filePct = fileDownloadPercent(file);
+        const error = file.error ? `<span class="download-file-error" title="${escapeHtml(file.error)}">${escapeHtml(file.error)}</span>` : "";
+        return `<div class="download-file-row"><span class="download-file-status status-${escapeHtml(file.status || "pending")}">${fileDownloadStatusLabel(file.status)}</span><span class="download-file-name" title="${escapeHtml(file.name || file.fid)}">${escapeHtml(file.name || file.fid)}</span><span class="download-file-size">${fmtSize(file.downloaded)} / ${fmtSize(file.size)}</span><span class="download-file-bar"><i style="width:${filePct}%"></i></span>${error}</div>`;
+      }).join("");
+      const cancel = job.status === "running" ? `<button class="download-cancel small-icon-button" type="button" title="取消任务" aria-label="取消任务 ${escapeHtml(job.id)}">×</button>` : "";
+      const current = job.current_name ? `<div class="download-current">当前文件：<strong title="${escapeHtml(job.current_name)}">${escapeHtml(job.current_name)}</strong><span>${fmtSize(job.current_downloaded)} / ${fmtSize(job.current_total)}</span></div>` : "";
+      const remainder = files.length > 12 ? `<div class="download-file-more">还有 ${files.length - 12} 个文件</div>` : "";
+      const item = document.createElement("article");
+      item.className = `download-job status-${escapeHtml(job.status || "pending")}`;
+      item.innerHTML = `<div class="download-job-heading"><div><span class="download-job-id">#${escapeHtml(job.id)}</span><span class="download-job-status">${downloadStatusLabel(job.status)}</span></div>${cancel}</div><div class="download-job-meta"><span title="${escapeHtml(job.save_dir || "")}">${escapeHtml(job.save_dir || "本机下载目录")}</span><span>${files.length} 个文件</span></div><div class="download-job-progress-row"><div class="download-job-bar" role="progressbar" aria-label="任务 ${escapeHtml(job.id)} 的下载进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct.toFixed(1)}"><i style="width:${pct}%"></i></div><strong>${pct.toFixed(0)}%</strong><span>${fmtSize(job.done)} / ${fmtSize(job.total)}</span></div>${current}<div class="download-file-list">${fileMarkup}</div>${remainder}`;
+      item.querySelector(".download-cancel")?.addEventListener("click", () => cancelDownload(job.id));
       box.appendChild(item);
     }
     if (running && !state.jobsTimer) state.jobsTimer = setInterval(renderJobs, 1200);
     if (!running && state.jobsTimer) { clearInterval(state.jobsTimer); state.jobsTimer = null; }
-  } catch { /* Login state is rendered separately. */ }
+  } catch {
+    // Login state is rendered separately.
+  }
 }
 
 function applyTheme(theme) {
-  document.documentElement.dataset.theme = theme;
-  localStorage.setItem("quark-flow-theme", theme);
+  const nextTheme = theme === "dark" ? "dark" : "light";
+  document.documentElement.dataset.theme = nextTheme;
+  localStorage.setItem("quark-flow-theme", nextTheme);
+  const value = $("themeMenuValue");
+  const button = $("themeMenuBtn");
+  if (value) value.textContent = nextTheme === "dark" ? "深色" : "浅色";
+  if (button) button.setAttribute("aria-label", `切换到${nextTheme === "dark" ? "浅色" : "深色"}主题`);
 }
 
 async function initializeRuntime() {
@@ -725,7 +850,7 @@ async function waitForBackend(timeoutMs = 10000) {
   return false;
 }
 
-$("themeBtn").addEventListener("click", () => applyTheme(document.documentElement.dataset.theme === "dark" ? "light" : "dark"));
+$("themeMenuBtn").addEventListener("click", () => applyTheme(document.documentElement.dataset.theme === "dark" ? "light" : "dark"));
 
 $("shareUrl").value = shareUrlDefault;
 updateSortControl();
