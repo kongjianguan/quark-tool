@@ -19,6 +19,10 @@ The login Cookie is stored only in `data/cookies.json`. Neither the Tauri WebVie
 4. Click a directory to navigate in the current window. Click a video or audio file to hand it to mpv.
 5. mpv reads the local Range proxy and renders embedded subtitles. Matching `.ass`, `.ssa`, `.srt`, and `.vtt` files in the same directory are attached automatically.
 
+## Watch history
+
+The “观看历史” strip keeps up to 100 recently played files. While mpv is running, Quark Flow polls its playback position and updates each entry's progress bar. Click an entry or its play button to navigate to the saved folder and resume from the stored position; the corresponding share must already be open in the app. History is stored locally in `data/watch_history.json` and contains no login Cookie, passcode, or signed URL.
+
 ## Expired login
 
 If the Quark download session expires during playback, the server refreshes `__puus` and obtains a new signature. If the main login expires, the desktop app asks for a new QR login; select the file again after logging in.

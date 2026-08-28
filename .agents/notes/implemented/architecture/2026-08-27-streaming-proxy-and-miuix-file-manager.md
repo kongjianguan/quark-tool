@@ -14,6 +14,8 @@ The application keeps the existing local FastAPI service and exposes `/api/share
 
 The file-manager UI remains a Miuix-inspired full-width static HTML/CSS/JavaScript surface. The directory tree and embedded player cards are intentionally omitted to give the filename column the available width. Directories are sorted before files by name, and the “名称排序” control toggles ascending or descending order for the current view, search results, and selection. In the Tauri desktop shell, clicking a directory navigates in the current window and clicking a media file invokes the Rust mpv session; the browser-only debug page does not open a media tab. Every visible file field has independent hover feedback, and long names retain a native full-name tooltip. The visual system uses MiSans-first typography, restrained surfaces, orange action color, rounded cards, light/dark themes, keyboard focus states, and reduced-motion support. No runtime UI framework is required for the current single-page surface.
 
+The manager also renders a compact watch-history strip backed by the local `/api/history` endpoints. Each entry is keyed by share and file ID, shows the position/duration progress bar, and can resume a matching open share through mpv; history metadata is capped at 100 entries and excludes credentials.
+
 ## Alternatives considered
 
 **Direct Quark URL in the `<video>` element.** Rejected because the signed URL and its Cookie snapshot are short-lived credentials that would be exposed to the browser and would not provide a reliable refresh boundary.
@@ -26,11 +28,11 @@ The file-manager UI remains a Miuix-inspired full-width static HTML/CSS/JavaScri
 
 mpv can play or seek files without first downloading the complete file. The proxy can fall back to a temporary personal-drive copy when Quark rejects direct share downloads for size reasons, which consumes temporary Quark storage and may add startup latency. The current share context and temporary-folder state are process-local and intended for one local user.
 
-The file-manager UI currently loads directory metadata as the user navigates with rows and breadcrumbs; it does not persist a full share index. Desktop playback delegates container, codec, and subtitle handling to mpv without a transcoding layer.
+The file-manager UI currently loads directory metadata as the user navigates with rows and breadcrumbs; it does not persist a full share index. Watch history persists only bounded playback metadata in `data/watch_history.json`, while the share tree and current share token remain process-local. Desktop playback delegates container, codec, and subtitle handling to mpv without a transcoding layer.
 
 ## Testing
 
-The stream endpoint is verified with a logged-in share context, a `HEAD` request, and a `Range: bytes=...` request that returns an exact-length `206` body and `Content-Range`. `tests/test_streaming.py` covers ordered parallel reassembly, non-Range fallback, small ranges, nonzero offsets, transient retries, cancellation of a stale same-file window, and the first-request authentication refresh. The file manager is checked for the absence of the tree/player cards, the mpv desktop action, and the name-sort toggle with directory-first ordering. JavaScript syntax is checked with `node --check`, and Python modules are parsed with `ast.parse`.
+The stream endpoint is verified with a logged-in share context, a `HEAD` request, and a `Range: bytes=...` request that returns an exact-length `206` body and `Content-Range`. `tests/test_streaming.py` covers ordered parallel reassembly, non-Range fallback, small ranges, nonzero offsets, transient retries, cancellation of a stale same-file window, and the first-request authentication refresh. The file manager is checked for the absence of the tree/player cards, the mpv desktop action, the name-sort toggle with directory-first ordering, and the history persistence tests. JavaScript syntax is checked with `node --check`, and Python modules are parsed with `ast.parse`.
 
 ## Related
 
