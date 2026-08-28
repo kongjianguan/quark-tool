@@ -1,6 +1,6 @@
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::env;
-use std::io;
+use std::io::{self, BufRead, BufReader, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -113,9 +113,14 @@ impl Drop for BackendManager {
     }
 }
 
-#[derive(Default)]
 struct MpvManager {
-    child: Mutex<Option<Child>>,
+    session: Mutex<Option<MpvSession>>,
+}
+
+struct MpvSession {
+    child: Child,
+    fid: String,
+    ipc_path: PathBuf,
 }
 
 #[derive(Debug, Deserialize)]
@@ -125,6 +130,23 @@ struct MpvPlayRequest {
     subtitle_fids: Vec<String>,
     #[serde(default)]
     title: String,
+    #[serde(default)]
+    start_seconds: Option<f64>,
+}
+
+#[derive(Debug, Serialize)]
+struct MpvProgress {
+    fid: String,
+    position: f64,
+    duration: f64,
+}
+
+impl Default for MpvManager {
+    fn default() -> Self {
+        Self {
+            session: Mutex::new(None),
+        }
+    }
 }
 
 impl MpvManager {
@@ -132,6 +154,9 @@ impl MpvManager {
         let base_url = backend_url();
         let video_url = stream_url(&base_url, &request.fid)?;
         let mpv = resolve_mpv();
+        self.stop();
+        let ipc_path = mpv_ipc_path();
+        let _ = std::fs::remove_file(&ipc_path);
         let mut command = Command::new(&mpv);
         command
             .arg("--no-config")
@@ -140,7 +165,11 @@ impl MpvManager {
             .arg("--keep-open=no")
             .arg("--title=Quark Flow")
             .arg("--cache=yes")
-            .arg("--cache-secs=30");
+            .arg("--cache-secs=30")
+            .arg(format!("--input-ipc-server={}", ipc_path.display()));
+        if let Some(start_seconds) = request.start_seconds.filter(|value| value.is_finite() && *value > 0.0) {
+            command.arg(format!("--start={start_seconds:.3}"));
+        }
         if !request.title.trim().is_empty() {
             command.arg(format!(
                 "--force-media-title={}",
@@ -156,23 +185,79 @@ impl MpvManager {
             .stdout(Stdio::null())
             .stderr(Stdio::null());
 
-        self.stop();
         let child = command
             .spawn()
-            .map_err(|error| format!("启动 mpv 失败（路径: {}）: {error}", mpv.display()))?;
+            .map_err(|error| {
+                let _ = std::fs::remove_file(&ipc_path);
+                format!("启动 mpv 失败（路径: {}）: {error}", mpv.display())
+            })?;
         *self
-            .child
+            .session
             .lock()
-            .map_err(|_| "mpv 状态锁已损坏".to_string())? = Some(child);
+            .map_err(|_| "mpv 状态锁已损坏".to_string())? = Some(MpvSession {
+            child,
+            fid: request.fid,
+            ipc_path,
+        });
         Ok(())
     }
 
     fn stop(&self) {
-        if let Ok(mut child) = self.child.lock() {
-            if let Some(mut process) = child.take() {
-                let _ = process.kill();
-                let _ = process.wait();
+        if let Ok(mut session) = self.session.lock() {
+            if let Some(mut active) = session.take() {
+                let _ = active.child.kill();
+                let _ = active.child.wait();
+                let _ = std::fs::remove_file(active.ipc_path);
             }
+        }
+    }
+
+    fn progress(&self) -> Option<MpvProgress> {
+        let mut session = self.session.lock().ok()?;
+        let active = session.as_mut()?;
+        if active.child.try_wait().ok().flatten().is_some() {
+            let finished = session.take()?;
+            let _ = std::fs::remove_file(finished.ipc_path);
+            return None;
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::net::UnixStream;
+
+            let mut stream = UnixStream::connect(&active.ipc_path).ok()?;
+            stream
+                .set_read_timeout(Some(Duration::from_millis(500)))
+                .ok()?;
+            for (request_id, property) in [(1, "time-pos"), (2, "duration")] {
+                let command = serde_json::json!({
+                    "command": ["get_property", property],
+                    "request_id": request_id,
+                });
+                writeln!(stream, "{command}").ok()?;
+            }
+            let mut reader = BufReader::new(stream);
+            let mut values: [Option<f64>; 2] = [None, None];
+            for _ in 0..2 {
+                let mut line = String::new();
+                reader.read_line(&mut line).ok()?;
+                let value: serde_json::Value = serde_json::from_str(&line).ok()?;
+                let request_id = value.get("request_id")?.as_u64()?;
+                let slot = match request_id {
+                    1 => &mut values[0],
+                    2 => &mut values[1],
+                    _ => continue,
+                };
+                *slot = value.get("data").and_then(serde_json::Value::as_f64);
+            }
+            return Some(MpvProgress {
+                fid: active.fid.clone(),
+                position: values[0].unwrap_or(0.0).max(0.0),
+                duration: values[1].unwrap_or(0.0).max(0.0),
+            });
+        }
+        #[cfg(not(unix))]
+        {
+            None
         }
     }
 }
@@ -181,6 +266,10 @@ impl Drop for MpvManager {
     fn drop(&mut self) {
         self.stop();
     }
+}
+
+fn mpv_ipc_path() -> PathBuf {
+    env::temp_dir().join(format!("quark-flow-mpv-{}.sock", std::process::id()))
 }
 
 fn server_is_reachable() -> bool {
@@ -312,6 +401,11 @@ fn mpv_stop(manager: tauri::State<'_, MpvManager>) {
     manager.stop();
 }
 
+#[tauri::command]
+fn mpv_progress(manager: tauri::State<'_, MpvManager>) -> Option<MpvProgress> {
+    manager.progress()
+}
+
 #[cfg(test)]
 mod tests {
     use super::{safe_title, stream_url};
@@ -342,7 +436,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             backend_url_command,
             mpv_play,
-            mpv_stop
+            mpv_stop,
+            mpv_progress
         ])
         .setup(|app| {
             app.state::<BackendManager>()
