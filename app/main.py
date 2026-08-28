@@ -245,7 +245,7 @@ def share_stream(fid: str, range_header: str | None = Header(default=None, alias
 def share_stream_head(fid: str) -> Response:
     item = stream_item_or_404(fid)
     try:
-        lease = streams.open(item, current_share, None)
+        lease = streams.open(item, current_share, None, include_content_length=True)
     except StreamAuthRequired as exc:
         raise HTTPException(
             status_code=401,

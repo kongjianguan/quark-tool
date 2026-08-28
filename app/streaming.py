@@ -7,12 +7,14 @@ and exposed as a local response with the headers mpv expects.
 
 from __future__ import annotations
 
+import logging
+import math
 import mimetypes
 import os
 import re
 import threading
 import urllib.parse
-from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import CancelledError, Future, ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterator
@@ -20,6 +22,9 @@ from typing import Any, Iterator
 import httpx
 
 from .quark import QuarkClient, QuarkError
+
+
+logger = logging.getLogger(__name__)
 
 
 RANGE_PATTERN = re.compile(r"^bytes=(\d*)-(\d*)$")
@@ -52,12 +57,15 @@ def _env_int(name: str, default: int, minimum: int, maximum: int) -> int:
 
 PARALLEL_RANGE_CHUNK_SIZE = _env_int(
     "QUARK_STREAM_CHUNK_BYTES",
-    128 * 1024,
+    256 * 1024,
     64 * 1024,
     1024 * 1024,
 )
-PARALLEL_RANGE_WORKERS = _env_int("QUARK_STREAM_WORKERS", 64, 1, 64)
+PARALLEL_RANGE_WORKERS = _env_int("QUARK_STREAM_WORKERS", 16, 1, 32)
+PARALLEL_RANGE_RETRIES = _env_int("QUARK_STREAM_RETRIES", 2, 0, 4)
 PARALLEL_RANGE_THRESHOLD = PARALLEL_RANGE_CHUNK_SIZE * 2
+RETRY_BACKOFF_SECONDS = (0.25, 0.75, 1.5, 3.0)
+STREAM_TIMEOUT = httpx.Timeout(connect=15.0, read=15.0, write=15.0, pool=15.0)
 
 
 class StreamAuthRequired(QuarkError):
@@ -73,6 +81,7 @@ class ByteRange:
     start: int
     end: int
     total: int
+    open_ended: bool = False
 
     @property
     def length(self) -> int:
@@ -100,6 +109,14 @@ class UpstreamAuthError(QuarkError):
         self.status_code = code
 
 
+class UpstreamRangeError(QuarkError):
+    """A temporary upstream failure exhausted the retry budget."""
+
+
+class StreamCancelled(Exception):
+    """The player replaced or closed this stream request."""
+
+
 def parse_range(value: str | None, total: int) -> ByteRange | None:
     """Parse mpv's single-range form and reject multipart requests."""
     if not value:
@@ -122,7 +139,7 @@ def parse_range(value: str | None, total: int) -> ByteRange | None:
         end = min(end, total - 1)
         if end < start:
             raise RangeNotSatisfiable("Range 终点小于起点")
-        return ByteRange(start, end, total)
+        return ByteRange(start, end, total, open_ended=not raw_end)
 
     suffix_length = int(raw_end)
     if suffix_length <= 0:
@@ -168,6 +185,8 @@ class StreamManager:
         self.client = client
         self._auth_lock = threading.RLock()
         self._temp_lock = threading.Lock()
+        self._parallel_lock = threading.Lock()
+        self._active_parallel: dict[str, Any] = {}
         self._temp_folder_id: str | None = None
         self._temp_files: set[str] = set()
 
@@ -252,15 +271,35 @@ class StreamManager:
         }
         if range_header:
             headers["Range"] = range_header
-        request = self.client.http.build_request("GET", url, headers=headers)
+        request = self.client.http.build_request("GET", url, headers=headers, timeout=STREAM_TIMEOUT)
         return self.client.http.send(request, stream=True)
 
     @staticmethod
-    def _range_parts(requested: ByteRange) -> list[tuple[int, int]]:
-        return [
-            (start, min(start + PARALLEL_RANGE_CHUNK_SIZE - 1, requested.end))
-            for start in range(requested.start, requested.end + 1, PARALLEL_RANGE_CHUNK_SIZE)
-        ]
+    def _range_part(requested: ByteRange, index: int) -> tuple[int, int]:
+        start = requested.start + index * PARALLEL_RANGE_CHUNK_SIZE
+        return start, min(start + PARALLEL_RANGE_CHUNK_SIZE - 1, requested.end)
+
+    @staticmethod
+    def _range_part_count(requested: ByteRange) -> int:
+        return math.ceil(requested.length / PARALLEL_RANGE_CHUNK_SIZE)
+
+    def _cancel_active_parallel(self, fid: str) -> None:
+        with self._parallel_lock:
+            cancel = self._active_parallel.pop(fid, None)
+        if cancel:
+            cancel()
+
+    def _register_parallel(self, fid: str, cancel: Any) -> None:
+        with self._parallel_lock:
+            previous = self._active_parallel.get(fid)
+            self._active_parallel[fid] = cancel
+        if previous:
+            previous()
+
+    def _unregister_parallel(self, fid: str, cancel: Any) -> None:
+        with self._parallel_lock:
+            if self._active_parallel.get(fid) is cancel:
+                self._active_parallel.pop(fid, None)
 
     def _fetch_range_part(
         self,
@@ -268,35 +307,73 @@ class StreamManager:
         cookie: str,
         start: int,
         end: int,
+        cancel_event: threading.Event,
     ) -> bytes:
         length = end - start + 1
-        response = self._send(url, cookie, f"bytes={start}-{end}")
-        try:
-            if response.status_code in (401, 403):
-                raise UpstreamAuthError(
-                    f"上游鉴权失败: HTTP {response.status_code}",
-                    response.status_code,
-                )
-            if response.status_code >= 400:
-                body = response.read().decode("utf-8", errors="replace")[:240]
-                raise QuarkError(
-                    f"上游流媒体请求失败: HTTP {response.status_code} {body}",
-                    code=response.status_code,
-                )
-            if response.status_code != 206:
-                raise ParallelRangeUnsupported(
-                    f"上游未返回 206 Range 响应（HTTP {response.status_code}）"
-                )
-            upstream_start = _content_range_start(response.headers.get("content-range"))
-            skip = start - upstream_start
-            if skip < 0:
-                raise ParallelRangeUnsupported("上游 Range 起点超前，无法并行转发")
+        last_error: Exception | None = None
+        for attempt in range(PARALLEL_RANGE_RETRIES + 1):
+            if cancel_event.is_set():
+                raise StreamCancelled()
+            response: httpx.Response | None = None
             try:
-                return b"".join(_iter_skip_limit(response.iter_bytes(), skip, length))
-            except QuarkError as exc:
-                raise ParallelRangeUnsupported(str(exc)) from exc
-        finally:
-            response.close()
+                response = self._send(url, cookie, f"bytes={start}-{end}")
+                if response.status_code in (401, 403):
+                    raise UpstreamAuthError(
+                        f"上游鉴权失败: HTTP {response.status_code}",
+                        response.status_code,
+                    )
+                if response.status_code >= 500:
+                    raise UpstreamRangeError(f"上游流媒体请求失败: HTTP {response.status_code}")
+                if response.status_code >= 400:
+                    body = response.read().decode("utf-8", errors="replace")[:240]
+                    raise QuarkError(
+                        f"上游流媒体请求失败: HTTP {response.status_code} {body}",
+                        code=response.status_code,
+                    )
+                if response.status_code != 206:
+                    raise ParallelRangeUnsupported(
+                        f"上游未返回 206 Range 响应（HTTP {response.status_code}）"
+                    )
+                upstream_start = _content_range_start(response.headers.get("content-range"))
+                skip = start - upstream_start
+                if skip < 0:
+                    raise ParallelRangeUnsupported("上游 Range 起点超前，无法并行转发")
+                chunks: list[bytes] = []
+                try:
+                    for chunk in _iter_skip_limit(response.iter_bytes(), skip, length):
+                        if cancel_event.is_set():
+                            raise StreamCancelled()
+                        chunks.append(chunk)
+                except StreamCancelled:
+                    raise
+                except (httpx.HTTPError, OSError, QuarkError) as exc:
+                    raise UpstreamRangeError(f"上游分片正文不完整: {exc}") from exc
+                payload = b"".join(chunks)
+                if len(payload) != length:
+                    raise UpstreamRangeError(
+                        f"上游分片长度不完整（需要 {length}，收到 {len(payload)}）"
+                    )
+                return payload
+            except (UpstreamAuthError, ParallelRangeUnsupported, QuarkError) as exc:
+                if isinstance(exc, UpstreamRangeError):
+                    last_error = exc
+                else:
+                    raise
+            except (httpx.HTTPError, OSError) as exc:
+                last_error = exc
+            finally:
+                if response is not None:
+                    response.close()
+
+            if attempt >= PARALLEL_RANGE_RETRIES:
+                break
+            delay = RETRY_BACKOFF_SECONDS[min(attempt, len(RETRY_BACKOFF_SECONDS) - 1)]
+            if cancel_event.wait(delay):
+                raise StreamCancelled()
+
+        raise UpstreamRangeError(
+            f"上游分片 {start}-{end} 重试 {PARALLEL_RANGE_RETRIES + 1} 次仍失败: {last_error}"
+        ) from last_error
 
     def _lease_from_response(
         self,
@@ -304,6 +381,8 @@ class StreamManager:
         item: dict[str, Any],
         requested: ByteRange | None,
         temp_fid: str | None,
+        *,
+        include_content_length: bool = False,
     ) -> StreamLease:
         upstream_start = _content_range_start(response.headers.get("content-range"))
         if requested:
@@ -314,17 +393,19 @@ class StreamManager:
                 raise QuarkError("上游 Range 起点超前，无法安全转发")
             iterator = _iter_skip_limit(response.iter_bytes(), skip, requested.length)
             headers = {
-                "Content-Length": str(requested.length),
                 "Content-Range": f"bytes {requested.start}-{requested.end}/{requested.total}",
                 "Accept-Ranges": "bytes",
             }
+            if include_content_length:
+                headers["Content-Length"] = str(requested.length)
             status_code = 206
         else:
             iterator = response.iter_bytes()
             headers = {
-                "Content-Length": response.headers.get("content-length", str(item.get("size") or 0)),
                 "Accept-Ranges": "bytes",
             }
+            if include_content_length:
+                headers["Content-Length"] = response.headers.get("content-length", str(item.get("size") or 0))
             status_code = response.status_code
 
         name = str(item.get("name") or "media.bin")
@@ -349,6 +430,12 @@ class StreamManager:
         def body() -> Iterator[bytes]:
             try:
                 yield from iterator
+            except (httpx.HTTPError, OSError, QuarkError) as exc:
+                logger.warning(
+                    "upstream stream ended before completion for fid=%s: %s",
+                    item.get("fid", ""),
+                    exc,
+                )
             finally:
                 cleanup()
 
@@ -363,11 +450,19 @@ class StreamManager:
         url: str,
         cookie: str,
         temp_fid: str | None,
+        *,
+        include_content_length: bool = False,
     ) -> StreamLease:
-        response = self._send(url, cookie, range_header)
+        try:
+            response = self._send(url, cookie, range_header)
+        except (httpx.HTTPError, OSError) as exc:
+            raise UpstreamRangeError(f"连接上游流媒体失败: {exc}") from exc
         if response.status_code in (401, 403):
             response.close()
-            response, refreshed_temp_fid = self._refresh_after_403(item, share, range_header, temp_fid)
+            try:
+                response, refreshed_temp_fid = self._refresh_after_403(item, share, range_header, temp_fid)
+            except (httpx.HTTPError, OSError) as exc:
+                raise UpstreamRangeError(f"刷新上游流媒体连接失败: {exc}") from exc
             temp_fid = refreshed_temp_fid
         if response.status_code >= 400:
             status = response.status_code
@@ -376,7 +471,13 @@ class StreamManager:
             if status in (401, 403):
                 raise StreamAuthRequired(f"上游鉴权失败: HTTP {status}", code=status)
             raise QuarkError(f"上游流媒体请求失败: HTTP {status} {body}", code=status)
-        return self._lease_from_response(response, item, requested, temp_fid)
+        return self._lease_from_response(
+            response,
+            item,
+            requested,
+            temp_fid,
+            include_content_length=include_content_length,
+        )
 
     def _open_parallel(
         self,
@@ -387,35 +488,66 @@ class StreamManager:
         cookie: str,
         temp_fid: str | None,
     ) -> StreamLease:
-        parts = self._range_parts(requested)
-        worker_count = min(PARALLEL_RANGE_WORKERS, len(parts))
+        part_count = self._range_part_count(requested)
+        worker_count = min(PARALLEL_RANGE_WORKERS, part_count)
         executor = ThreadPoolExecutor(max_workers=worker_count, thread_name_prefix="quark-stream")
+        cancel_event = threading.Event()
         pending: dict[int, Future[bytes]] = {}
         next_part = 0
+        abort_lock = threading.Lock()
+        aborted = False
 
         def submit_until_full() -> None:
             nonlocal next_part
-            while next_part < len(parts) and len(pending) < worker_count:
-                start, end = parts[next_part]
-                pending[next_part] = executor.submit(self._fetch_range_part, url, cookie, start, end)
+            while not cancel_event.is_set() and next_part < part_count and len(pending) < worker_count:
+                start, end = self._range_part(requested, next_part)
+                pending[next_part] = executor.submit(
+                    self._fetch_range_part,
+                    url,
+                    cookie,
+                    start,
+                    end,
+                    cancel_event,
+                )
                 next_part += 1
 
         def abort_executor() -> None:
-            for future in pending.values():
+            nonlocal aborted
+            with abort_lock:
+                if aborted:
+                    return
+                aborted = True
+                cancel_event.set()
+                futures = list(pending.values())
+            for future in futures:
                 future.cancel()
             executor.shutdown(wait=False, cancel_futures=True)
 
+        fid = str(item.get("fid") or "")
+
+        def unregister() -> None:
+            self._unregister_parallel(fid, abort_executor)
+
+        self._register_parallel(fid, abort_executor)
         submit_until_full()
         try:
             first = pending.pop(0).result()
+        except (CancelledError, StreamCancelled):
+            abort_executor()
+            unregister()
+            raise UpstreamRangeError("流请求已被新的 seek 或关闭操作取消")
         except UpstreamAuthError:
             abort_executor()
-            response, refreshed_temp_fid = self._refresh_after_403(
-                item,
-                share,
-                f"bytes={requested.start}-{requested.end}",
-                temp_fid,
-            )
+            unregister()
+            try:
+                response, refreshed_temp_fid = self._refresh_after_403(
+                    item,
+                    share,
+                    f"bytes={requested.start}-{requested.end}",
+                    temp_fid,
+                )
+            except (httpx.HTTPError, OSError) as exc:
+                raise UpstreamRangeError(f"刷新上游流媒体连接失败: {exc}") from exc
             if response.status_code >= 400:
                 status = response.status_code
                 response.close()
@@ -423,8 +555,9 @@ class StreamManager:
                     raise StreamAuthRequired(f"上游鉴权失败: HTTP {status}", code=status)
                 raise QuarkError(f"上游流媒体请求失败: HTTP {status}", code=status)
             return self._lease_from_response(response, item, requested, refreshed_temp_fid)
-        except ParallelRangeUnsupported:
+        except (QuarkError, httpx.HTTPError, OSError):
             abort_executor()
+            unregister()
             return self._open_single(
                 item,
                 share,
@@ -436,10 +569,11 @@ class StreamManager:
             )
         except Exception:
             abort_executor()
+            unregister()
             raise
 
+        submit_until_full()
         headers = {
-            "Content-Length": str(requested.length),
             "Content-Range": f"bytes {requested.start}-{requested.end}/{requested.total}",
             "Accept-Ranges": "bytes",
         }
@@ -459,14 +593,32 @@ class StreamManager:
                     return
                 finished = True
             abort_executor()
-            self._cleanup_file(temp_fid)
+            unregister()
 
         def body() -> Iterator[bytes]:
             try:
                 yield first
-                for index in range(1, len(parts)):
-                    future = pending.pop(index)
-                    chunk = future.result()
+                for index in range(1, part_count):
+                    if cancel_event.is_set():
+                        return
+                    try:
+                        future = pending.pop(index)
+                    except KeyError:
+                        if cancel_event.is_set():
+                            return
+                        raise UpstreamRangeError(f"上游分片 {index} 未提交")
+                    try:
+                        chunk = future.result()
+                    except (CancelledError, StreamCancelled):
+                        return
+                    except (QuarkError, httpx.HTTPError, OSError) as exc:
+                        logger.warning(
+                            "upstream stream part failed for fid=%s part=%d: %s",
+                            fid,
+                            index,
+                            exc,
+                        )
+                        return
                     submit_until_full()
                     yield chunk
             finally:
@@ -495,13 +647,33 @@ class StreamManager:
             self._cleanup_file(previous_temp_fid)
         return self._send(url, cookie, range_header), temp_fid
 
-    def open(self, item: dict[str, Any], share: dict[str, Any], range_header: str | None) -> StreamLease:
+    def open(
+        self,
+        item: dict[str, Any],
+        share: dict[str, Any],
+        range_header: str | None,
+        *,
+        include_content_length: bool = False,
+    ) -> StreamLease:
         total = int(item.get("size") or 0)
         requested = parse_range(range_header, total)
-        url, cookie, temp_fid = self._source(item, share)
+        self._cancel_active_parallel(str(item.get("fid") or ""))
+        try:
+            url, cookie, temp_fid = self._source(item, share)
+        except (httpx.HTTPError, OSError) as exc:
+            raise UpstreamRangeError(f"获取上游流媒体来源失败: {exc}") from exc
         if requested and requested.length >= PARALLEL_RANGE_THRESHOLD:
             return self._open_parallel(item, share, requested, url, cookie, temp_fid)
-        return self._open_single(item, share, requested, range_header, url, cookie, temp_fid)
+        return self._open_single(
+            item,
+            share,
+            requested,
+            range_header,
+            url,
+            cookie,
+            temp_fid,
+            include_content_length=include_content_length,
+        )
 
     def _cleanup_file(self, fid: str | None) -> None:
         if not fid:
@@ -516,6 +688,11 @@ class StreamManager:
             pass
 
     def close(self) -> None:
+        with self._parallel_lock:
+            cancels = list(self._active_parallel.values())
+            self._active_parallel.clear()
+        for cancel in cancels:
+            cancel()
         with self._temp_lock:
             files = list(self._temp_files)
             folder = self._temp_folder_id
