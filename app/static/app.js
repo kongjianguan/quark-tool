@@ -18,7 +18,8 @@ const state = {
   folderParents: new Map(),
   folderMeta: new Map(),
   selected: new Map(),
-  sortNameDirection: "asc",
+  sortKey: "name",
+  sortDirection: "asc",
   activeView: "files",
   nickname: "夸克用户",
   loginPoll: null,
@@ -27,10 +28,15 @@ const state = {
   historyTimer: null,
   historySaving: false,
   activePlayback: null,
+  playbackHintShown: false,
   toastTimer: null,
 };
 
 const shareUrlDefault = "https://pan.quark.cn/s/fc249fb537cf#/list/share";
+
+const SORT_LABELS = { name: "名称", size: "大小", date: "修改时间", watched: "上一次观看时间" };
+const SORT_DEFAULTS = { name: "asc", size: "desc", date: "desc", watched: "desc" };
+const NAME_COLLATOR = new Intl.Collator("zh-CN", { numeric: true, sensitivity: "base" });
 
 function fmtSize(value) {
   let n = Number(value || 0);
@@ -70,11 +76,23 @@ function sortItems(items) {
 }
 
 function sortVisibleItems(items) {
-  const direction = state.sortNameDirection === "desc" ? -1 : 1;
+  const direction = state.sortDirection === "desc" ? -1 : 1;
+  const key = state.sortKey;
   return [...(items || [])].sort((left, right) => {
     if (Boolean(left.is_dir) !== Boolean(right.is_dir)) return left.is_dir ? -1 : 1;
-    return direction * String(left.name || "").localeCompare(String(right.name || ""), "zh-CN", { numeric: true, sensitivity: "base" });
+    if (key === "name") {
+      return direction * NAME_COLLATOR.compare(String(left.name || ""), String(right.name || ""));
+    }
+    const delta = (Number(sortValue(left, key)) || 0) - (Number(sortValue(right, key)) || 0);
+    return direction * delta || NAME_COLLATOR.compare(String(left.name || ""), String(right.name || ""));
   });
+}
+
+function sortValue(item, key) {
+  if (key === "size") return Number(item?.size) || 0;
+  if (key === "date") return Number(item?.updated_at) || 0;
+  if (key === "watched") return watchedTimestamp(item);
+  return 0;
 }
 
 function escapeHtml(value) {
@@ -148,7 +166,13 @@ function setLoggedIn(loggedIn, nickname = "夸克用户") {
   $("menuAvatar").textContent = nicknameInitial(state.nickname);
   $("loginPanel").classList.toggle("hidden", loggedIn);
   $("workspace").classList.toggle("hidden", !loggedIn);
-  if (loggedIn) setView(state.activeView);
+  if (loggedIn) {
+    if (!tauriDocument && !state.playbackHintShown) {
+      state.playbackHintShown = true;
+      toast("网页模式仅支持浏览与下载，播放请使用 Quark Flow 桌面应用");
+    }
+    setView(state.activeView);
+  }
   if (!loggedIn) {
     closeAccountMenu();
     setView("files");
@@ -342,7 +366,8 @@ function renderFileList(items = state.currentItems) {
     row.className = `file-row ${item.is_dir ? "is-folder" : ""} ${state.selected.has(item.fid) ? "selected" : ""}`;
     row.tabIndex = 0;
     const lastWatched = lastWatchedLabel(item);
-    row.setAttribute("aria-label", `${item.is_dir ? "打开目录" : "交给 mpv 播放"}：${item.name}，上一次观看时间：${lastWatched}`);
+    const openAction = item.is_dir ? "打开目录" : tauriDocument ? "交给 mpv 播放" : "需桌面应用播放";
+    row.setAttribute("aria-label", `${openAction}：${item.name}，上一次观看时间：${lastWatched}`);
     const check = item.is_dir ? "" : `<input class="file-check" type="checkbox" ${state.selected.has(item.fid) ? "checked" : ""} aria-label="选择 ${escapeHtml(item.name)}">`;
     const encodedName = escapeHtml(item.name);
     const watchedTitle = lastWatched === "-" ? "尚未观看" : lastWatched;
@@ -368,14 +393,19 @@ function renderFileList(items = state.currentItems) {
   }
 }
 
-function updateSortControl() {
-  const ascending = state.sortNameDirection === "asc";
-  const direction = ascending ? "升序" : "降序";
-  const nextDirection = ascending ? "降序" : "升序";
-  $("sortNameBtn").dataset.sortDirection = state.sortNameDirection;
-  $("sortNameBtn").setAttribute("aria-label", `按名称${direction}排列，点击切换为${nextDirection}`);
-  $("sortNameIndicator").textContent = ascending ? "↑" : "↓";
-  $("sortNameBtn").title = `按名称${direction}排列`;
+function updateSortControls() {
+  const ascending = state.sortDirection === "asc";
+  document.querySelectorAll(".file-list-head .head-sort").forEach((button) => {
+    const key = button.dataset.sortKey;
+    const label = SORT_LABELS[key] || key;
+    const active = key === state.sortKey;
+    button.classList.toggle("active", active);
+    button.querySelector(".head-arrow").textContent = active ? (ascending ? "↑" : "↓") : "";
+    const direction = ascending ? "升序" : "降序";
+    const nextDirection = ascending ? "降序" : "升序";
+    button.setAttribute("aria-label", active ? `按${label}${direction}排列，点击切换为${nextDirection}` : `按${label}排序`);
+    button.title = active ? `按${label}${direction}排列` : `按${label}排序`;
+  });
 }
 
 function updateSelection() {
@@ -405,10 +435,18 @@ function fmtHistoryTime(value) {
   return fmtDate(numeric);
 }
 
-function lastWatchedLabel(item) {
-  if (!item?.fid) return "-";
+function historyEntryFor(item) {
+  if (!item?.fid) return null;
   const shareId = String(state.pwdId || "");
-  const entry = state.history.find((candidate) => String(candidate?.fid || "") === String(item.fid) && String(candidate?.pwd_id || "") === shareId);
+  return state.history.find((candidate) => String(candidate?.fid || "") === String(item.fid) && String(candidate?.pwd_id || "") === shareId) || null;
+}
+
+function watchedTimestamp(item) {
+  return Number(historyEntryFor(item)?.updated_at) || 0;
+}
+
+function lastWatchedLabel(item) {
+  const entry = historyEntryFor(item);
   return entry && Number(entry.updated_at) > 0 ? fmtHistoryTime(entry.updated_at) : "-";
 }
 
@@ -657,10 +695,18 @@ function openItem(item, options = {}) {
 }
 
 $("fileSearch").addEventListener("input", () => renderFileList());
-$("sortNameBtn").addEventListener("click", () => {
-  state.sortNameDirection = state.sortNameDirection === "asc" ? "desc" : "asc";
-  updateSortControl();
-  renderFileList();
+document.querySelectorAll(".file-list-head .head-sort").forEach((button) => {
+  button.addEventListener("click", () => {
+    const key = button.dataset.sortKey;
+    if (state.sortKey === key) {
+      state.sortDirection = state.sortDirection === "asc" ? "desc" : "asc";
+    } else {
+      state.sortKey = key;
+      state.sortDirection = SORT_DEFAULTS[key] || "asc";
+    }
+    updateSortControls();
+    renderFileList();
+  });
 });
 $("selectAllBtn").addEventListener("click", () => {
   for (const item of filteredItems()) if (!item.is_dir) state.selected.set(item.fid, item);
@@ -866,7 +912,7 @@ async function waitForBackend(timeoutMs = 10000) {
 $("themeMenuBtn").addEventListener("click", () => applyTheme(document.documentElement.dataset.theme === "dark" ? "light" : "dark"));
 
 $("shareUrl").value = shareUrlDefault;
-updateSortControl();
+updateSortControls();
 applyTheme(localStorage.getItem("quark-flow-theme") || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light"));
 ensureRuntime().then((ready) => {
   if (ready) refreshAccount().then(() => { if (state.loggedIn) { renderJobs(); refreshHistory(); } });
