@@ -36,7 +36,7 @@ Only video, audio, and image rows invoke mpv. Text and unknown files are not ope
 
 ## Testing
 
-`cargo check --manifest-path src-tauri/Cargo.toml` and the Rust unit tests pass on the local macOS host. `mpv` is present at `/opt/homebrew/bin/mpv` and reports version `0.41.0`. `tests/test_streaming.py` verifies ordered parallel Range reassembly, transient retries, stale-window cancellation, and serial fallbacks; `tests/test_history.py` verifies scoped deduplication, numeric bounds, corrupt-entry handling, and clearing. The existing JavaScript, Python, documentation, and diff checks remain required after frontend or backend changes.
+`cargo check --manifest-path src-tauri/Cargo.toml` and the Rust unit tests pass on the local macOS host. `mpv` is present at `/opt/homebrew/bin/mpv` and reports version `0.41.0`. The existing JavaScript, documentation, and diff checks remain required after frontend or backend changes.
 
 ## Related
 

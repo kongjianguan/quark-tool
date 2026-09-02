@@ -12,7 +12,7 @@ The desktop product should start as one application instead of launching a Pytho
 
 The Tauri 2 process embeds an Axum HTTP server in `src-tauri/src/backend.rs`. Its JSON routes retain the existing frontend contract, while `reqwest` owns Quark API calls, Cookie persistence, signed URL acquisition, login refresh, share listing, download fallback, and Range streaming. `src-tauri/src/lib.rs` owns the server lifecycle and starts it on `127.0.0.1:8321`; it rejects an occupied port unless `/api/runtime` identifies the Rust backend. Development uses `QUARK_TOOL_ROOT` to keep `data/cookies.json` and other state in the repository; packaged builds use the platform app-data directory.
 
-The application bundle is enabled through Tauri, but mpv remains an external executable. The Rust command passes only local `/api/share/stream/{fid}` URLs and subtitle URLs to mpv; Cookie headers and Quark signed URLs remain inside the backend. `./run.sh` delegates to `pnpm tauri dev`, and Python files remain only for migration-era comparison and tests.
+The application bundle is enabled through Tauri, but mpv remains an external executable. The Rust command passes only local `/api/share/stream/{fid}` URLs and subtitle URLs to mpv; Cookie headers and Quark signed URLs remain inside the backend. `./run.sh` delegates to `pnpm tauri dev`. The migration-era Python service and its tests were removed once the Rust path reached behavioral parity; the repository has no Python runtime.
 
 The Rust stream keeps the existing 128 KiB part and 64-worker defaults, validates upstream `206` responses, retries transient failures, refreshes `__puus` after authorization failures, and uses temporary personal-drive storage when Quark rejects a share download for size. Temporary fallback files are deleted when their local stream is dropped or completed.
 
@@ -26,11 +26,11 @@ The Rust stream keeps the existing 128 KiB part and 64-worker defaults, validate
 
 ## Consequences
 
-The shipped desktop path has one application process and no Python runtime prerequisite. Rust dependencies increase the native binary size and require platform-specific release builds. The local HTTP port remains part of the process contract, so an unrelated service on 8321 blocks startup instead of being silently reused. The Python service can be removed after the Rust path has completed its behavior comparison.
+The shipped desktop path has one application process and no Python runtime prerequisite. Rust dependencies increase the native binary size and require platform-specific release builds. The local HTTP port remains part of the process contract, so an unrelated service on 8321 blocks startup instead of being silently reused. The migration-era Python service has been removed together with its tests and `requirements.txt`.
 
 ## Testing
 
-`cargo check` and `cargo test` cover the Rust compilation and server startup smoke path. The release binary is built with `cargo build --release`; the running backend reports `{"backend":"rust"}` from `/api/runtime`. Existing JavaScript, Python, documentation, and diff checks remain required.
+`cargo check` and `cargo test` cover the Rust compilation and server startup smoke path. The release binary is built with `cargo build --release`; the running backend reports `{"backend":"rust"}` from `/api/runtime`. Existing JavaScript, documentation, and diff checks remain required.
 
 ## Related
 

@@ -30,7 +30,7 @@ mpv 可以在不完整下载文件的情况下播放或 seek 文件。Quark 拒�
 
 ## Testing
 
-流媒体接口已在登录分享上下文中用 `HEAD` 请求和 `Range: bytes=...` 请求验证，返回 `206` 正文与 `Content-Range`；`HEAD` 返回精确长度。`tests/test_streaming.py` 覆盖并行分片顺序重组、非 Range 回退、小范围、非零偏移、临时重试、旧同文件窗口取消和首次请求鉴权刷新。文件管理器已检查目录树和播放器卡片不存在、桌面 mpv 操作、列头排序与目录优先顺序，以及观看历史持久化测试。JavaScript 用 `node --check` 检查，Python 模块用 `ast.parse` 解析。
+流媒体接口已在登录分享上下文中用 `HEAD` 请求和 `Range: bytes=...` 请求验证，返回 `206` 正文与 `Content-Range`；`HEAD` 返回精确长度。文件管理器已检查目录树和播放器卡片不存在、桌面 mpv 操作、列头排序与目录优先顺序，以及观看历史持久化测试。JavaScript 用 `node --check` 检查。
 
 ## Related
 

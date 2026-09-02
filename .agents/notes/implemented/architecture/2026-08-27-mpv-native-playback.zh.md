@@ -36,7 +36,7 @@ Rust 命令接收文件标识，不接收任意 URL。它会在生成本地流�
 
 ## Testing
 
-本机 macOS 上 `cargo check --manifest-path src-tauri/Cargo.toml` 和 Rust 单元测试已通过。`mpv` 位于 `/opt/homebrew/bin/mpv`，版本为 `0.41.0`。`tests/test_streaming.py` 已验证并行 Range 的顺序重组、临时重试、旧窗口取消和串行回退；`tests/test_history.py` 已验证按分享去重、数值边界、损坏记录容错和清空操作。前端、Python、文档和 diff 检查仍是前端或后端改动后的必需验证。
+本机 macOS 上 `cargo check --manifest-path src-tauri/Cargo.toml` 和 Rust 单元测试已通过。`mpv` 位于 `/opt/homebrew/bin/mpv`，版本为 `0.41.0`。前端、文档和 diff 检查仍是前端或后端改动后的必需验证。
 
 ## Related
 

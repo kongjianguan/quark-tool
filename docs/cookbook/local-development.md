@@ -10,7 +10,7 @@ pnpm install
 ./run.sh
 ```
 
-`./run.sh` starts `pnpm tauri dev`. The Tauri shell starts the local Rust backend on `http://127.0.0.1:8321`; no Python runtime is needed by the desktop path. For API-only debugging, keep the desktop app running and use the same local URL.
+`./run.sh` starts `pnpm tauri dev`. The Tauri shell starts the local Rust backend on `http://127.0.0.1:8321`. For API-only debugging, keep the desktop app running and use the same local URL.
 
 ## Verify the streaming protocol
 

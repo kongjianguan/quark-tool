@@ -12,7 +12,7 @@ pnpm install
 pnpm tauri dev
 ```
 
-Tauri 会在应用内启动 Rust/Axum backend；`./run.sh` 是 `pnpm tauri dev` 的快捷入口。桌面路径不需要 Python runtime。backend 在 `http://127.0.0.1:8321` 提供前端和 mpv 使用的本地接口。
+Tauri 会在应用内启动 Rust/Axum backend；`./run.sh` 是 `pnpm tauri dev` 的快捷入口。backend 在 `http://127.0.0.1:8321` 提供前端和 mpv 使用的本地接口。
 
 ## 使用流程
 

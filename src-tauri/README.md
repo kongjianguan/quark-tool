@@ -4,7 +4,7 @@ Tauri 2 桌面壳内嵌 Rust/Axum HTTP backend，并把当前分享中的媒体�
 
 ## 本地开发
 
-前置条件：Rust、Node.js、pnpm 和 mpv。桌面应用不需要 Python 运行时。
+前置条件：Rust、Node.js、pnpm 和 mpv。
 
 ```sh
 pnpm install
@@ -27,4 +27,4 @@ pnpm tauri build
 
 ## 兼容代码
 
-`app/` 中的 Python HTTP 服务和 `requirements.txt` 暂时保留，用于迁移期间的行为对照与 Python 测试；桌面应用启动、登录、分享、流媒体、历史和下载路径不再启动或依赖 FastAPI。
+仓库不包含 Python 运行时；启动、登录、分享、流媒体、历史和下载全部由本 Rust backend 提供，`app/static/` 是它内嵌的前端资源。

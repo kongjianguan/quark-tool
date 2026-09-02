@@ -30,7 +30,7 @@ The file-manager UI currently loads directory metadata as the user navigates wit
 
 ## Testing
 
-The stream endpoint is verified with a logged-in share context, a `HEAD` request, and a `Range: bytes=...` request that returns an exact-length `206` body and `Content-Range`. `tests/test_streaming.py` covers ordered parallel reassembly, non-Range fallback, small ranges, nonzero offsets, transient retries, cancellation of a stale same-file window, and the first-request authentication refresh. The file manager is checked for the absence of the tree/player cards, the mpv desktop action, the column-header sorting with directory-first ordering, and the history persistence tests. JavaScript syntax is checked with `node --check`, and Python modules are parsed with `ast.parse`.
+The stream endpoint is verified with a logged-in share context, a `HEAD` request, and a `Range: bytes=...` request that returns an exact-length `206` body and `Content-Range`. The file manager is checked for the absence of the tree/player cards, the mpv desktop action, the column-header sorting with directory-first ordering, and the history persistence tests. JavaScript syntax is checked with `node --check`.
 
 ## Related
 

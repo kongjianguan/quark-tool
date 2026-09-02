@@ -2,7 +2,7 @@
 
 [English](streaming.md) | 中文
 
-`src-tauri/src/backend.rs` 是 mpv 媒体请求与 Quark 临时签名 URL 之间的边界。Python 实现暂时保留作迁移期对照。
+`src-tauri/src/backend.rs` 是 mpv 媒体请求与 Quark 临时签名 URL 之间的边界。
 
 ## 对外行为
 

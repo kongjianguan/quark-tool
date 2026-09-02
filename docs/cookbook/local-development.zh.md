@@ -10,7 +10,7 @@ pnpm install
 ./run.sh
 ```
 
-`./run.sh` 会启动 `pnpm tauri dev`。Tauri 桌面壳在应用内启动 Rust backend，并在 `http://127.0.0.1:8321` 提供接口；桌面路径不需要 Python。只调试 API 时保持桌面应用运行并使用相同的本地 URL。
+`./run.sh` 会启动 `pnpm tauri dev`。Tauri 桌面壳在应用内启动 Rust backend，并在 `http://127.0.0.1:8321` 提供接口。只调试 API 时保持桌面应用运行并使用相同的本地 URL。
 
 ## 验证流媒体协议
 

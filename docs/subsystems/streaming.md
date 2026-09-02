@@ -2,7 +2,7 @@
 
 English | [中文](streaming.zh.md)
 
-`src-tauri/src/backend.rs` is the boundary between mpv media requests and Quark's temporary signed URLs. The Python implementation remains only for migration-era comparison.
+`src-tauri/src/backend.rs` is the boundary between mpv media requests and Quark's temporary signed URLs.
 
 ## Public behavior
 

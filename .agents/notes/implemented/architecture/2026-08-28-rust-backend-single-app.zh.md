@@ -12,7 +12,7 @@ Status: implemented
 
 Tauri 2 进程在 `src-tauri/src/backend.rs` 内嵌 Axum HTTP server。JSON 路由保持现有前端契约，`reqwest` 负责 Quark API 调用、Cookie 持久化、签名 URL 获取、登录刷新、分享列表、下载回退和 Range 流。`src-tauri/src/lib.rs` 管理 server 生命周期，并在 `127.0.0.1:8321` 启动它；如果端口已被占用且 `/api/runtime` 不是 Rust backend，则拒绝启动。开发环境使用 `QUARK_TOOL_ROOT`，把 `data/cookies.json` 和其他状态保留在仓库；打包应用使用平台 app data 目录。
 
-应用 bundle 已通过 Tauri 启用，但 mpv 仍是外部 executable。Rust command 只把本地 `/api/share/stream/{fid}` URL 和字幕 URL 传给 mpv；Cookie header 与 Quark 签名 URL 留在 backend 内部。`./run.sh` 委托给 `pnpm tauri dev`，Python 文件暂时只用于迁移期对照和测试。
+应用 bundle 已通过 Tauri 启用，但 mpv 仍是外部 executable。Rust command 只把本地 `/api/share/stream/{fid}` URL 和字幕 URL 传给 mpv；Cookie header 与 Quark 签名 URL 留在 backend 内部。`./run.sh` 委托给 `pnpm tauri dev`。Rust 路径达到行为对齐后，迁移期的 Python service 及其测试已删除，仓库不再包含 Python 运行时。
 
 Rust stream 保留 128 KiB 分片和 64 worker 默认值，校验上游 `206` 响应，重试临时失败，在鉴权失败后刷新 `__puus`，并在 Quark 因大小拒绝分享下载时使用临时个人盘存储。临时回退文件在本地流被释放或完成时删除。
 
@@ -26,11 +26,11 @@ Rust stream 保留 128 KiB 分片和 64 worker 默认值，校验上游 `206` �
 
 ## Consequences
 
-交付的桌面路径只有一个应用进程，不再要求 Python runtime。Rust 依赖会增加 native binary 大小，并要求按平台构建 release。本地 HTTP 端口仍是进程契约的一部分，因此 8321 被其他服务占用时会阻止启动，不会静默复用。Rust 路径完成行为对照后，可以删除 Python service。
+交付的桌面路径只有一个应用进程，不再要求 Python runtime。Rust 依赖会增加 native binary 大小，并要求按平台构建 release。本地 HTTP 端口仍是进程契约的一部分，因此 8321 被其他服务占用时会阻止启动，不会静默复用。迁移期的 Python service 已连同其测试和 `requirements.txt` 一并删除。
 
 ## Testing
 
-`cargo check` 和 `cargo test` 覆盖 Rust 编译与 server 启动烟测。release binary 使用 `cargo build --release` 构建；运行中的 backend 通过 `/api/runtime` 返回 `{"backend":"rust"}`。JavaScript、Python、文档和 diff 检查仍然是必要验证。
+`cargo check` 和 `cargo test` 覆盖 Rust 编译与 server 启动烟测。release binary 使用 `cargo build --release` 构建；运行中的 backend 通过 `/api/runtime` 返回 `{"backend":"rust"}`。JavaScript、文档和 diff 检查仍然是必要验证。
 
 ## Related
 
