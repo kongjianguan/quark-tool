@@ -25,7 +25,7 @@ use std::fs;
 use std::io::Cursor;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, RwLock};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::io::AsyncWriteExt;
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
@@ -894,6 +894,7 @@ pub struct BackendState {
     pub stream: StreamConfig,
     pub settings_file: Arc<PathBuf>,
     stream_temp_folder: Arc<tokio::sync::Mutex<Option<String>>>,
+    stream_source_cache: Arc<Mutex<HashMap<String, CachedStreamSource>>>,
 }
 
 impl BackendState {
@@ -907,8 +908,53 @@ impl BackendState {
             stream: StreamConfig::from_env(),
             settings_file: Arc::new(data_dir.join("config.json")),
             stream_temp_folder: Arc::new(tokio::sync::Mutex::new(None)),
+            stream_source_cache: Arc::new(Mutex::new(HashMap::new())),
         })
     }
+
+    fn cached_stream_source(&self, fid: &str) -> Option<(String, String)> {
+        let now = Instant::now();
+        let mut cache = self.stream_source_cache.lock().ok()?;
+        match cache.get(fid) {
+            Some(entry) if entry.expires_at > now => {
+                Some((entry.url.clone(), entry.cookie.clone()))
+            }
+            _ => {
+                cache.remove(fid);
+                None
+            }
+        }
+    }
+
+    fn remember_stream_source(&self, fid: &str, url: &str, cookie: &str) {
+        if let Ok(mut cache) = self.stream_source_cache.lock() {
+            cache.insert(
+                fid.to_owned(),
+                CachedStreamSource {
+                    url: url.to_owned(),
+                    cookie: cookie.to_owned(),
+                    expires_at: Instant::now() + STREAM_SOURCE_CACHE_TTL,
+                },
+            );
+        }
+    }
+
+    fn forget_stream_source(&self, fid: &str) {
+        if let Ok(mut cache) = self.stream_source_cache.lock() {
+            cache.remove(fid);
+        }
+    }
+}
+
+/// Signed download URLs stay valid well beyond this window; refreshing on
+/// 401/403 remains the correctness fallback, so the TTL only needs to cover a
+/// burst of player range requests.
+const STREAM_SOURCE_CACHE_TTL: Duration = Duration::from_secs(600);
+
+struct CachedStreamSource {
+    url: String,
+    cookie: String,
+    expires_at: Instant,
 }
 
 #[derive(Clone, Copy)]
@@ -1774,6 +1820,15 @@ fn response_headers(
     headers
 }
 
+/// A parallel-range part failure. `Auth` means the signed URL or session was
+/// rejected upstream and the caller must refresh the source before retrying;
+/// `Failed` covers transient errors that were already retried.
+#[derive(Debug)]
+enum PartError {
+    Auth(u16),
+    Failed(String),
+}
+
 async fn fetch_range_part(
     client: Client,
     url: String,
@@ -1781,37 +1836,45 @@ async fn fetch_range_part(
     start: u64,
     end: u64,
     retries: usize,
-) -> Result<Bytes, String> {
-    let length = usize::try_from(end - start + 1).map_err(|_| "分片过大".to_owned())?;
+) -> Result<Bytes, PartError> {
+    let length = usize::try_from(end - start + 1).map_err(|_| PartError::Failed("分片过大".to_owned()))?;
     let mut last_error = String::new();
     for attempt in 0..=retries {
-        let result = async {
+        let result: Result<Bytes, PartError> = async {
             let response = client
                 .get(&url)
                 .headers(stream_request_headers(&cookie))
                 .header(header::RANGE, format!("bytes={start}-{end}"))
                 .send()
                 .await
-                .map_err(|error| error.to_string())?;
-            if response.status() != StatusCode::PARTIAL_CONTENT {
-                return Err(format!(
-                    "上游未返回 206（HTTP {}）",
-                    response.status().as_u16()
-                ));
+                .map_err(|error| PartError::Failed(error.to_string()))?;
+            let status = response.status();
+            if status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN {
+                return Err(PartError::Auth(status.as_u16()));
             }
-            let body = response.bytes().await.map_err(|error| error.to_string())?;
+            if status != StatusCode::PARTIAL_CONTENT {
+                return Err(PartError::Failed(format!(
+                    "上游未返回 206（HTTP {}）",
+                    status.as_u16()
+                )));
+            }
+            let body = response
+                .bytes()
+                .await
+                .map_err(|error| PartError::Failed(error.to_string()))?;
             if body.len() < length {
-                return Err(format!(
+                return Err(PartError::Failed(format!(
                     "上游分片长度不完整（需要 {length}，收到 {}）",
                     body.len()
-                ));
+                )));
             }
             Ok(body.slice(..length))
         }
         .await;
         match result {
             Ok(body) => return Ok(body),
-            Err(error) => {
+            Err(error @ PartError::Auth(_)) => return Err(error),
+            Err(PartError::Failed(error)) => {
                 last_error = error;
                 if attempt < retries {
                     sleep(Duration::from_millis(250 * (u64::from(attempt as u32) + 1))).await;
@@ -1819,10 +1882,10 @@ async fn fetch_range_part(
             }
         }
     }
-    Err(format!(
+    Err(PartError::Failed(format!(
         "上游分片 {start}-{end} 重试 {} 次仍失败: {last_error}",
         retries + 1
-    ))
+    )))
 }
 
 fn stream_request_headers(cookie: &str) -> HeaderMap {
@@ -1847,6 +1910,9 @@ fn stream_request_headers(cookie: &str) -> HeaderMap {
     headers
 }
 
+/// Stream a range as ordered parallel upstream parts. `first` is part `0`,
+/// already fetched by the caller so an authorization failure can refresh the
+/// source before the local response commits.
 fn parallel_stream(
     client: Client,
     url: String,
@@ -1854,49 +1920,57 @@ fn parallel_stream(
     requested: ByteRange,
     config: StreamConfig,
     cleanup: Option<TempFileCleanup>,
+    first: Bytes,
 ) -> impl futures_util::Stream<Item = Result<Bytes, std::io::Error>> {
     async_stream::stream! {
         let _cleanup = cleanup;
-        let part_count = usize::try_from((requested.length() + config.chunk_size as u64 - 1) / config.chunk_size as u64).unwrap_or(usize::MAX);
-        let workers = config.workers.min(part_count.max(1));
-        let (sender, mut receiver) = mpsc::channel::<(usize, Result<Bytes, String>)>(workers.saturating_mul(2).max(1));
-        let next_index = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        for _ in 0..workers {
-            let sender = sender.clone();
-            let next_index = next_index.clone();
-            let client = client.clone();
-            let url = url.clone();
-            let cookie = cookie.clone();
-            tokio::spawn(async move {
-                loop {
-                    let index = next_index.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    if index >= part_count { break; }
-                    let start = requested.start + index as u64 * config.chunk_size as u64;
-                    let end = (start + config.chunk_size as u64 - 1).min(requested.end);
-                    let result = fetch_range_part(client.clone(), url.clone(), cookie.clone(), start, end, config.retries).await;
-                    if sender.send((index, result)).await.is_err() { break; }
-                }
-            });
-        }
-        drop(sender);
-        let mut pending = BTreeMap::<usize, Bytes>::new();
-        let mut next = 0_usize;
-        while next < part_count {
-            let Some((index, result)) = receiver.recv().await else {
-                yield Err(std::io::Error::other("上游流在完成前断开"));
-                break;
-            };
-            let bytes = match result {
-                Ok(bytes) => bytes,
-                Err(error) => {
-                    yield Err(std::io::Error::other(error));
+        let part_count = usize::try_from(requested.length().div_ceil(config.chunk_size as u64)).unwrap_or(usize::MAX);
+        let worker_count = config.workers.min(part_count.saturating_sub(1));
+        yield Ok(first);
+        if worker_count > 0 {
+            let (sender, mut receiver) = mpsc::channel::<(usize, Result<Bytes, PartError>)>(worker_count.saturating_mul(2).max(1));
+            let next_index = Arc::new(std::sync::atomic::AtomicUsize::new(1));
+            for _ in 0..worker_count {
+                let sender = sender.clone();
+                let next_index = next_index.clone();
+                let client = client.clone();
+                let url = url.clone();
+                let cookie = cookie.clone();
+                tokio::spawn(async move {
+                    loop {
+                        let index = next_index.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        if index >= part_count { break; }
+                        let start = requested.start + index as u64 * config.chunk_size as u64;
+                        let end = (start + config.chunk_size as u64 - 1).min(requested.end);
+                        let result = fetch_range_part(client.clone(), url.clone(), cookie.clone(), start, end, config.retries).await;
+                        if sender.send((index, result)).await.is_err() { break; }
+                    }
+                });
+            }
+            drop(sender);
+            let mut pending = BTreeMap::<usize, Bytes>::new();
+            let mut next = 1_usize;
+            while next < part_count {
+                let Some((index, result)) = receiver.recv().await else {
+                    yield Err(std::io::Error::other("上游流在完成前断开"));
                     break;
+                };
+                let bytes = match result {
+                    Ok(bytes) => bytes,
+                    Err(PartError::Auth(status)) => {
+                        yield Err(std::io::Error::other(format!("上游分片鉴权失败: HTTP {status}")));
+                        break;
+                    }
+                    Err(PartError::Failed(error)) => {
+                        yield Err(std::io::Error::other(error));
+                        break;
+                    }
+                };
+                pending.insert(index, bytes);
+                while let Some(bytes) = pending.remove(&next) {
+                    yield Ok(bytes);
+                    next += 1;
                 }
-            };
-            pending.insert(index, bytes);
-            while let Some(bytes) = pending.remove(&next) {
-                yield Ok(bytes);
-                next += 1;
             }
         }
     }
@@ -2105,6 +2179,17 @@ impl TempFileCleanup {
             fid: Some(fid),
         }
     }
+
+    fn same_file(&self, other: &TempFileCleanup) -> bool {
+        match (&self.fid, &other.fid) {
+            (Some(left), Some(right)) => left == right,
+            _ => false,
+        }
+    }
+
+    fn disarm(&mut self) {
+        self.fid = None;
+    }
 }
 
 impl Drop for TempFileCleanup {
@@ -2133,6 +2218,9 @@ async fn stream_source(
             .ensure_puus(true)
             .await
             .map_err(ApiError::from_quark)?;
+        state.forget_stream_source(&item.fid);
+    } else if let Some((url, cookie)) = state.cached_stream_source(&item.fid) {
+        return Ok((url, cookie, None));
     }
     let mut effective_share = share.clone();
     let mut last_error = None;
@@ -2146,7 +2234,10 @@ async fn stream_source(
             )
             .await
         {
-            Ok((url, cookie)) => return Ok((url, cookie, None)),
+            Ok((url, cookie)) => {
+                state.remember_stream_source(&item.fid, &url, &cookie);
+                return Ok((url, cookie, None));
+            }
             Err(error) => {
                 if error.is_size_limit() {
                     last_error = Some(error);
@@ -2250,82 +2341,242 @@ fn streaming_body(response: reqwest::Response, cleanup: Option<TempFileCleanup>)
     })
 }
 
-async fn share_stream(
-    State(state): State<BackendState>,
-    AxumPath(fid): AxumPath<String>,
-    headers: HeaderMap,
-) -> Result<Response, ApiError> {
-    let (item, share) = current_file(&state, &fid)?;
-    let total = u64::try_from(item.size.max(0)).unwrap_or(0);
-    let range = parse_range(headers.get(header::RANGE), total).map_err(|error| ApiError {
-        status: StatusCode::RANGE_NOT_SATISFIABLE,
-        detail: error.detail,
-        auth_required: false,
-    })?;
-    let (mut url, mut cookie, mut cleanup) = stream_source(&state, &item, &share, false).await?;
-    if let Some(range) = range {
-        if range.length() >= state.stream.threshold as u64 {
-            let stream = parallel_stream(
-                state.client.http.clone(),
-                url,
-                cookie,
-                range,
-                state.stream,
-                cleanup,
-            );
-            let body = Body::from_stream(stream);
-            let response = Response::builder()
-                .status(StatusCode::PARTIAL_CONTENT)
-                .body(body)
-                .map_err(|error| ApiError::bad_request(error.to_string()))?;
-            return Ok(with_headers(
-                response,
-                response_headers(&item, Some(range), Some(range.length())),
-            ));
+/// Forward the upstream body after discarding `skip` leading bytes and at most
+/// `limit` payload bytes, so the local response only ever carries the exact
+/// requested range even when the upstream ignores or overshoots the Range.
+fn bounded_upstream_body(
+    response: reqwest::Response,
+    skip: u64,
+    limit: u64,
+    cleanup: Option<TempFileCleanup>,
+) -> Body {
+    Body::from_stream(async_stream::stream! {
+        let _cleanup = cleanup;
+        let mut chunks = response.bytes_stream();
+        let mut remaining_skip = skip;
+        let mut remaining_limit = limit;
+        while remaining_limit > 0 {
+            let next = chunks.next().await;
+            let chunk = match next {
+                Some(Ok(chunk)) => chunk,
+                Some(Err(error)) => {
+                    yield Err(std::io::Error::other(error.to_string()));
+                    break;
+                }
+                None => break,
+            };
+            let mut chunk = chunk;
+            if remaining_skip > 0 {
+                let skip_now = remaining_skip.min(chunk.len() as u64) as usize;
+                chunk = chunk.slice(skip_now..);
+                remaining_skip -= skip_now as u64;
+                if chunk.is_empty() {
+                    continue;
+                }
+            }
+            let take = remaining_limit.min(chunk.len() as u64) as usize;
+            remaining_limit -= take as u64;
+            yield Ok(chunk.slice(..take));
         }
-        let mut upstream = send_upstream(&state.client, &url, &cookie, Some(range)).await?;
-        if matches!(
-            upstream.status(),
-            StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN
-        ) {
-            drop(upstream);
-            let refreshed = stream_source(&state, &item, &share, true).await?;
-            url = refreshed.0;
-            cookie = refreshed.1;
-            cleanup = refreshed.2;
-            upstream = send_upstream(&state.client, &url, &cookie, Some(range)).await?;
-        }
-        if upstream.status() != StatusCode::PARTIAL_CONTENT {
-            return Err(ApiError::from_quark(QuarkError::http(
-                format!("上游流媒体请求失败: HTTP {}", upstream.status().as_u16()),
-                upstream.status().as_u16(),
-            )));
-        }
-        if upstream
-            .content_length()
-            .is_some_and(|length| length < range.length())
-        {
-            return Err(ApiError::from_quark(QuarkError::new(
-                "上游 Range 响应长度不足",
-            )));
-        }
-        let body = streaming_body(upstream, cleanup);
-        let response = Response::builder()
-            .status(StatusCode::PARTIAL_CONTENT)
-            .body(body)
-            .map_err(|error| ApiError::bad_request(error.to_string()))?;
-        return Ok(with_headers(
-            response,
-            response_headers(&item, Some(range), Some(range.length())),
-        ));
+    })
+}
+
+/// Leading byte offset declared by an upstream `206` Content-Range header.
+fn content_range_start(value: Option<&HeaderValue>) -> Option<u64> {
+    let value = value?.to_str().ok()?;
+    let rest = value.strip_prefix("bytes ")?;
+    rest.split('-').next()?.parse().ok()
+}
+
+/// Total size declared by an upstream `206` Content-Range header.
+fn content_range_total(value: Option<&HeaderValue>) -> Option<u64> {
+    let value = value?.to_str().ok()?;
+    let rest = value.strip_prefix("bytes ")?.rsplit('/').next()?.trim();
+    if rest == "*" {
+        return None;
     }
+    rest.parse().ok()
+}
+
+/// Bytes to discard from the front of an upstream range response so the local
+/// body starts exactly at `range.start`. `partial` is false when the upstream
+/// ignored the Range header and answered `200`.
+fn range_skip(range: ByteRange, upstream_start: Option<u64>, partial: bool) -> Result<u64, ApiError> {
+    match upstream_start {
+        Some(start) if start > range.start => Err(ApiError::from_quark(QuarkError::new(
+            "上游 Range 起点超前，无法安全转发",
+        ))),
+        Some(start) => Ok(range.start - start),
+        None if partial => Err(ApiError::from_quark(QuarkError::new(
+            "上游 206 响应缺少 Content-Range，无法确定字节偏移",
+        ))),
+        None => Ok(range.start),
+    }
+}
+
+async fn single_range_response(
+    state: &BackendState,
+    item: &ShareItem,
+    share: &ShareContext,
+    range: ByteRange,
+    mut url: String,
+    mut cookie: String,
+    mut cleanup: Option<TempFileCleanup>,
+) -> Result<Response, ApiError> {
+    let mut upstream = send_upstream(&state.client, &url, &cookie, Some(range)).await?;
+    if matches!(
+        upstream.status(),
+        StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN
+    ) {
+        drop(upstream);
+        let refreshed = stream_source(state, item, share, true).await?;
+        url = refreshed.0;
+        cookie = refreshed.1;
+        cleanup = refreshed.2;
+        upstream = send_upstream(&state.client, &url, &cookie, Some(range)).await?;
+    }
+    let partial = upstream.status() == StatusCode::PARTIAL_CONTENT;
+    if !partial && upstream.status() != StatusCode::OK {
+        let status = upstream.status().as_u16();
+        let body = upstream.bytes().await.unwrap_or_default();
+        let detail = String::from_utf8_lossy(&body);
+        let detail: String = detail.chars().take(240).collect();
+        return Err(ApiError::from_quark(QuarkError::http(
+            format!("上游流媒体请求失败: HTTP {status} {detail}"),
+            status,
+        )));
+    }
+    let skip = range_skip(range, content_range_start(upstream.headers().get(header::CONTENT_RANGE)), partial)?;
+    let body = bounded_upstream_body(upstream, skip, range.length(), cleanup);
+    let response = Response::builder()
+        .status(StatusCode::PARTIAL_CONTENT)
+        .body(body)
+        .map_err(|error| ApiError::bad_request(error.to_string()))?;
+    Ok(with_headers(response, response_headers(item, Some(range), None)))
+}
+
+/// Outcome of trying to start a parallel range stream.
+enum ParallelAttempt {
+    Started(Response),
+    /// Parallel fetching could not start safely; retry through the single
+    /// upstream request path with the carried source.
+    Fallback {
+        url: String,
+        cookie: String,
+        cleanup: Option<TempFileCleanup>,
+    },
+    Failed(ApiError),
+}
+
+async fn try_parallel_response(
+    state: &BackendState,
+    item: &ShareItem,
+    share: &ShareContext,
+    range: ByteRange,
+    url: String,
+    cookie: String,
+    cleanup: Option<TempFileCleanup>,
+) -> ParallelAttempt {
+    let first_end = (range.start + state.stream.chunk_size as u64 - 1).min(range.end);
+    let mut url = url;
+    let mut cookie = cookie;
+    let mut cleanup = cleanup;
+    let mut first = fetch_range_part(
+        state.client.http.clone(),
+        url.clone(),
+        cookie.clone(),
+        range.start,
+        first_end,
+        state.stream.retries,
+    )
+    .await;
+    if matches!(first, Err(PartError::Auth(_))) {
+        // Refresh the signed URL before committing the local response; if the
+        // refreshed source is still rejected the session is not recoverable.
+        let refreshed = match stream_source(state, item, share, true).await {
+            Ok(refreshed) => refreshed,
+            Err(error) => return ParallelAttempt::Failed(error),
+        };
+        let replaced = std::mem::replace(&mut cleanup, refreshed.2);
+        let same_file = match (&replaced, &cleanup) {
+            (Some(old), Some(new)) => old.same_file(new),
+            _ => false,
+        };
+        let mut replaced = replaced;
+        if same_file {
+            if let Some(old) = replaced.as_mut() {
+                old.disarm();
+            }
+        }
+        drop(replaced);
+        url = refreshed.0;
+        cookie = refreshed.1;
+        first = fetch_range_part(
+            state.client.http.clone(),
+            url.clone(),
+            cookie.clone(),
+            range.start,
+            first_end,
+            state.stream.retries,
+        )
+        .await;
+        if let Err(PartError::Auth(status)) = first {
+            return ParallelAttempt::Failed(ApiError {
+                status: StatusCode::UNAUTHORIZED,
+                detail: format!("上游鉴权失败: HTTP {status}"),
+                auth_required: true,
+            });
+        }
+    }
+    let first = match first {
+        Ok(bytes) => bytes,
+        Err(PartError::Failed(_)) => return ParallelAttempt::Fallback { url, cookie, cleanup },
+        Err(PartError::Auth(status)) => {
+            return ParallelAttempt::Failed(ApiError {
+                status: StatusCode::UNAUTHORIZED,
+                detail: format!("上游鉴权失败: HTTP {status}"),
+                auth_required: true,
+            });
+        }
+    };
+    let stream = parallel_stream(
+        state.client.http.clone(),
+        url,
+        cookie,
+        range,
+        state.stream,
+        cleanup,
+        first,
+    );
+    let body = Body::from_stream(stream);
+    let response = match Response::builder()
+        .status(StatusCode::PARTIAL_CONTENT)
+        .body(body)
+    {
+        Ok(response) => response,
+        Err(error) => return ParallelAttempt::Failed(ApiError::bad_request(error.to_string())),
+    };
+    ParallelAttempt::Started(with_headers(
+        response,
+        response_headers(item, Some(range), None),
+    ))
+}
+
+async fn full_source_response(
+    state: &BackendState,
+    item: &ShareItem,
+    share: &ShareContext,
+    mut url: String,
+    mut cookie: String,
+    mut cleanup: Option<TempFileCleanup>,
+) -> Result<Response, ApiError> {
     let mut upstream = send_upstream(&state.client, &url, &cookie, None).await?;
     if matches!(
         upstream.status(),
         StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN
     ) {
         drop(upstream);
-        let refreshed = stream_source(&state, &item, &share, true).await?;
+        let refreshed = stream_source(state, item, share, true).await?;
         url = refreshed.0;
         cookie = refreshed.1;
         cleanup = refreshed.2;
@@ -2347,10 +2598,37 @@ async fn share_stream(
         .status(status)
         .body(body)
         .map_err(|error| ApiError::bad_request(error.to_string()))?;
-    Ok(with_headers(
-        response,
-        response_headers(&item, None, length),
-    ))
+    Ok(with_headers(response, response_headers(item, None, length)))
+}
+
+async fn share_stream(
+    State(state): State<BackendState>,
+    AxumPath(fid): AxumPath<String>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    let (item, share) = current_file(&state, &fid)?;
+    let total = u64::try_from(item.size.max(0)).unwrap_or(0);
+    let range = parse_range(headers.get(header::RANGE), total).map_err(|error| ApiError {
+        status: StatusCode::RANGE_NOT_SATISFIABLE,
+        detail: error.detail,
+        auth_required: false,
+    })?;
+    let (url, cookie, cleanup) = stream_source(&state, &item, &share, false).await?;
+    if let Some(range) = range {
+        if range.length() >= state.stream.threshold as u64 {
+            return match try_parallel_response(&state, &item, &share, range, url, cookie, cleanup)
+                .await
+            {
+                ParallelAttempt::Started(response) => Ok(response),
+                ParallelAttempt::Failed(error) => Err(error),
+                ParallelAttempt::Fallback { url, cookie, cleanup } => {
+                    single_range_response(&state, &item, &share, range, url, cookie, cleanup).await
+                }
+            };
+        }
+        return single_range_response(&state, &item, &share, range, url, cookie, cleanup).await;
+    }
+    full_source_response(&state, &item, &share, url, cookie, cleanup).await
 }
 
 async fn share_stream_head(
@@ -2358,8 +2636,20 @@ async fn share_stream_head(
     AxumPath(fid): AxumPath<String>,
 ) -> Result<Response, ApiError> {
     let (item, share) = current_file(&state, &fid)?;
+    let total = u64::try_from(item.size.max(0)).unwrap_or(0);
     let (mut url, mut cookie, mut cleanup) = stream_source(&state, &item, &share, false).await?;
-    let mut upstream = send_upstream(&state.client, &url, &cookie, None).await?;
+    // Probe with a one-byte range so the upstream reports the full size in
+    // Content-Range instead of transferring the whole file.
+    let probe_range = if total > 0 {
+        Some(ByteRange {
+            start: 0,
+            end: 0,
+            total,
+        })
+    } else {
+        None
+    };
+    let mut upstream = send_upstream(&state.client, &url, &cookie, probe_range).await?;
     if matches!(
         upstream.status(),
         StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN
@@ -2369,7 +2659,7 @@ async fn share_stream_head(
         url = refreshed.0;
         cookie = refreshed.1;
         cleanup = refreshed.2;
-        upstream = send_upstream(&state.client, &url, &cookie, None).await?;
+        upstream = send_upstream(&state.client, &url, &cookie, probe_range).await?;
     }
     if !upstream.status().is_success() {
         return Err(ApiError::from_quark(QuarkError::http(
@@ -2377,18 +2667,20 @@ async fn share_stream_head(
             upstream.status().as_u16(),
         )));
     }
-    let length = upstream
-        .content_length()
-        .or_else(|| u64::try_from(item.size.max(0)).ok());
+    let listed = u64::try_from(item.size.max(0)).ok();
+    let length = if upstream.status() == StatusCode::PARTIAL_CONTENT {
+        content_range_total(upstream.headers().get(header::CONTENT_RANGE))
+            .or_else(|| upstream.content_length())
+            .or(listed)
+    } else {
+        upstream.content_length().or(listed)
+    };
     drop(cleanup);
     let response = Response::builder()
         .status(StatusCode::OK)
         .body(Body::empty())
         .map_err(|error| ApiError::bad_request(error.to_string()))?;
-    Ok(with_headers(
-        response,
-        response_headers(&item, None, length),
-    ))
+    Ok(with_headers(response, response_headers(&item, None, length)))
 }
 
 fn with_headers(mut response: Response, headers: HeaderMap) -> Response {
@@ -2843,7 +3135,10 @@ impl Drop for ServerHandle {
 
 #[cfg(test)]
 mod tests {
-    use super::{normalize_item, parse_range, spawn_server};
+    use super::{
+        content_range_start, content_range_total, content_type, normalize_item, parse_range,
+        range_skip, safe_filename, spawn_server, ByteRange,
+    };
     use axum::http::HeaderValue;
     use serde_json::json;
     use std::io::{Read, Write};
@@ -2898,5 +3193,50 @@ mod tests {
         assert!(item.is_dir);
         assert_eq!(item.size, 12);
         assert_eq!(item.pdir_fid, "0");
+    }
+
+    #[test]
+    fn content_type_covers_media_and_subtitle_files() {
+        assert_eq!(content_type("movie.mkv"), "video/x-matroska");
+        assert_eq!(content_type("MOVIE.MP4"), "video/mp4");
+        assert_eq!(content_type("song.flac"), "audio/flac");
+        assert_eq!(content_type("subtitle.chs.srt"), "text/plain; charset=utf-8");
+        assert_eq!(content_type("archive.zip"), "application/octet-stream");
+    }
+
+    #[test]
+    fn safe_filename_replaces_path_and_control_characters() {
+        assert_eq!(safe_filename("../a/b:c?.mkv"), ".._a_b_c_.mkv");
+        assert_eq!(safe_filename("  spaced   name  "), "spaced name");
+        assert_eq!(safe_filename("///"), "___");
+        assert_eq!(safe_filename("   "), "unnamed");
+    }
+
+    #[test]
+    fn content_range_helpers_parse_offsets_and_totals() {
+        let header = HeaderValue::from_static("bytes 262144-393215/1048576");
+        assert_eq!(content_range_start(Some(&header)), Some(262144));
+        assert_eq!(content_range_total(Some(&header)), Some(1048576));
+        let wildcard = HeaderValue::from_static("bytes 0-0/*");
+        assert_eq!(content_range_start(Some(&wildcard)), Some(0));
+        assert_eq!(content_range_total(Some(&wildcard)), None);
+        assert_eq!(content_range_start(Some(&HeaderValue::from_static("chunky")),), None);
+        assert_eq!(content_range_start(None), None);
+    }
+
+    #[test]
+    fn range_skip_rejects_ahead_offsets_and_missing_content_range() {
+        let range = ByteRange {
+            start: 1000,
+            end: 1999,
+            total: 4000,
+        };
+        assert_eq!(range_skip(range, Some(1000), true).unwrap(), 0);
+        assert_eq!(range_skip(range, Some(400), true).unwrap(), 600);
+        // An upstream 200 ignored the Range header: skip the whole prefix.
+        assert_eq!(range_skip(range, None, false).unwrap(), 1000);
+        assert!(range_skip(range, Some(1200), true).is_err());
+        // A 206 without Content-Range is ambiguous and must be refused.
+        assert!(range_skip(range, None, true).is_err());
     }
 }
