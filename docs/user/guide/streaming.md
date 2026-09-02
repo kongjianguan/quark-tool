@@ -14,7 +14,7 @@ The login Cookie is stored only in `data/cookies.json` during repository develop
 
 1. Paste a `pan.quark.cn/s/...` share link into the top input, and enter a passcode if needed.
 2. Click “打开分享”. The full-width file manager shows the current directory and breadcrumb navigation. Each row includes the last watch time for that item; an item without a history record shows `-`.
-3. Use “名称排序” to toggle ascending or descending name order. Directories remain before files.
+3. Click a column header (`名称`, `大小`, `修改时间`, `上一次观看时间`) to sort by that column; click it again to flip the direction. The active column shows an arrow, directories remain before files, and equal keys fall back to name order.
 4. Click a directory to navigate in the current window. Click a video or audio file to hand it to mpv.
 5. mpv reads the local Range proxy and renders embedded subtitles. Matching `.ass`, `.ssa`, `.srt`, and `.vtt` files in the same directory are attached automatically.
 
@@ -22,7 +22,7 @@ The login Cookie is stored only in `data/cookies.json` during repository develop
 
 After login, click the avatar or nickname in the top-right corner to open the vertical account menu. “文件管理” returns to the main view, “观看历史” opens the standalone history view, and “下载进度” opens the standalone download view. Theme switching and logout are also in this menu.
 
-The watch-history view keeps up to 100 recently played files. While mpv is running, Quark Flow polls its playback position and updates each entry's progress bar. Click an entry or its play button to navigate to the saved folder and resume from the stored position; the corresponding share must already be open in the app. History is stored locally in `data/watch_history.json` and contains no login Cookie, passcode, or signed URL.
+The watch-history view keeps up to 100 recently played files. While mpv is running, Quark Flow polls its playback position and updates each entry's progress bar; an entry is only recorded after mpv reports progress, so a failed launch does not leave a fake "just watched" row. Click an entry or its play button to navigate to the saved folder and resume from the stored position; the corresponding share must already be open in the app. History is stored locally in `data/watch_history.json` and contains no login Cookie, passcode, or signed URL.
 
 ## Expired login
 

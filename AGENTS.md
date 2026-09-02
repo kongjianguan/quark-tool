@@ -17,9 +17,13 @@
 ```sh
 node --check app/static/app.js
 python3 -m compileall -q app
+.venv/bin/python -m unittest discover -s tests -t .
+cargo test --manifest-path src-tauri/Cargo.toml
 python3 /Users/he/.agents/skills/project-doc-library/scripts/verify_project_docs.py --root .
 python3 /Users/he/.agents/skills/project-doc-library/scripts/lint_prose.py --root .
 git diff --check
 ```
+
+GitHub Actions（`.github/workflows/ci.yml`）在 macOS 与 Windows runner 上运行 Rust check/test/clippy，在 Linux 上运行 Python 测试和 `node --check`；Windows 侧的编译验证以 CI 为准。
 
 不要在日志、截图、测试夹具或文档中写入真实 Cookie、`__puus` 或 Quark 签名 URL。

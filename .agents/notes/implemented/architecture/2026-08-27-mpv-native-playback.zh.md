@@ -14,7 +14,7 @@ Quark Flow 使用 Tauri 2 桌面壳、Rust 命令和内置 Rust/Axum HTTP servic
 
 共享入口 `app/static/index.html` 使用相对 URL 引用 CSS 和 JavaScript，因此同一套静态资源树可以同时通过 Tauri asset protocol 和 Rust backend 加载。
 
-Rust 为每个 mpv 会话提供私有的本地 IPC socket，并向 WebView 暴露进度命令。前端通过本地历史接口保存当前文件的位置和时长，恢复同一记录时使用 mpv 的 `--start` 选项继续播放。历史最多保留 100 条 `(pwd_id, fid)` 记录，不包含 Cookie、提取码或签名 URL。
+Rust 为每个 mpv 会话提供私有的本地 IPC 端点（Unix domain socket，Windows 上为 named pipe），并向 WebView 暴露进度命令；Windows 查询在有超时上限的 worker 线程中执行，因为管道句柄不支持读超时。前端只在 mpv 实际回报进度后才通过本地历史接口保存当前文件的位置和时长，启动失败不会留下记录；恢复同一记录时使用 mpv 的 `--start` 选项继续播放。历史最多保留 100 条 `(pwd_id, fid)` 记录，不包含 Cookie、提取码或签名 URL。
 
 Rust 壳在 `127.0.0.1:8321` 启动内置 backend；如果端口被非 Rust runtime 占用则拒绝启动。前端通过 `backend_url_command` 获得本地服务地址，在发送 API 请求前等待本地根端点，并在命令桥不可用时回退到固定本地地址，避免启动期间的点击请求落到 Tauri 文档自身；启动失败后可以重试。backend 只允许本地 WebView origin 访问接口。对于较大的 mpv 请求，流媒体代理使用有上限的并发 Range 获取和临时上游失败重试；`QUARK_STREAM_CHUNK_BYTES`、`QUARK_STREAM_WORKERS` 和 `QUARK_STREAM_RETRIES` 控制上游并发度。
 

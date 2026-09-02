@@ -15,12 +15,12 @@ Quark Flow 是一个本地单用户桌面应用，用于浏览 Quark 分享内�
 1. Tauri WebView 打开分享并获得第一个目录列表。
 2. 目录导航会把文件元数据加入内存上下文。
 3. 点击媒体文件会调用 Rust `mpv_play` 命令；点击目录则在当前窗口导航文件管理器。
-4. 文件管理器按名称将目录排在文件前，并可切换名称升序或降序；搜索和选择沿用同一排序。每一行显示名称、大小、修改时间和当前分享文件的上一次观看时间；未观看的项目显示 `-`。
+4. 文件管理器将目录排在文件前；点击列头（名称、大小、修改时间、上一次观看时间）可按该列排序并切换升降序，同值时按名称排列。搜索和选择沿用同一排序。每一行显示名称、大小、修改时间和当前分享文件的上一次观看时间；未观看的项目显示 `-`。
 5. Rust 使用本地 `/api/share/stream/{fid}` URL 启动一个 mpv 进程。同目录中匹配的 `.ass`、`.ssa`、`.srt` 和 `.vtt` 文件会作为外部字幕 URL 传入。
 6. mpv 向本地代理发送 `HEAD` 和单段字节范围 `GET` 请求，并自行渲染内嵌或外部字幕。
 7. Rust backend 使用当前 Cookie 快照获取新的 Quark 签名 URL。较大的请求范围会拆成有上限的并发上游 Range，临时失败时重试，按顺序重新组装后转发给 mpv；较小范围使用一个上游请求。
 8. 上游返回 `401`/`403` 时刷新 Cookie 并重新获取签名 URL。分享大小限制则使用现有的临时个人盘兜底。
-9. 响应暴露 `Accept-Ranges`、`Content-Range`、`Content-Type`、inline disposition 和请求范围的 `Content-Length`；源没有长度时，`HEAD` 会回退到列表中的文件大小。Quark 凭证不会进入响应头。
+9. 响应暴露 `Accept-Ranges`、`Content-Range`、`Content-Type` 和 inline disposition；流式 `206` 响应不包含 `Content-Length`，避免被 seek 取消的流与声明的长度矛盾。`HEAD` 用单字节 Range 探测并返回上游声明的总大小，探测不确定时回退到列表中的文件大小。Quark 凭证不会进入响应头。
 10. Rust 为 mpv 提供私有的本地 IPC socket。WebView 轮询 `time-pos` 和 `duration`，把有限的元数据写入 `data/watch_history.json`；用户恢复同一分享中的文件时，将保存的位置作为 `--start` 传回 mpv。
 
 ## 扩展点

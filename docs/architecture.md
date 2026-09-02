@@ -15,12 +15,12 @@ The current share context stores `pwd_id`, `passcode`, `stoken`, and metadata fo
 1. The Tauri WebView opens a share and receives the first directory listing.
 2. Directory navigation adds file metadata to the in-memory context.
 3. Clicking a media file invokes the Rust `mpv_play` command; clicking a directory navigates the manager in the current window.
-4. The file manager sorts directories before files by name and lets the user toggle ascending or descending order; search and selection use the same order. Each row shows name, size, modification date, and the last watch time for the current share item; an unwatched item displays `-`.
+4. The file manager sorts directories before files; clicking a column header (name, size, modification date, last watch time) sorts by that column and clicking it again flips the direction, with name order breaking ties. Search and selection use the same order. Each row shows name, size, modification date, and the last watch time for the current share item; an unwatched item displays `-`.
 5. Rust starts one local mpv process with the local `/api/share/stream/{fid}` URL. Matching `.ass`, `.ssa`, `.srt`, and `.vtt` files in the current directory are passed as external subtitle URLs.
 6. mpv sends `HEAD` and single-byte-range `GET` requests to the local proxy and renders embedded or external subtitles itself.
 7. The Rust backend obtains a fresh Quark signed URL with the current Cookie snapshot. Large requested ranges are split into bounded concurrent upstream ranges, retried on transient failures, and reassembled in order before being forwarded to mpv; small ranges use one upstream request.
 8. A `401`/`403` from the upstream causes a Cookie refresh and one new signed URL attempt. A share size-limit response uses the existing temporary personal-drive fallback.
-9. The response exposes `Accept-Ranges`, `Content-Range`, `Content-Type`, an inline disposition, and the requested `Content-Length`; `HEAD` also exposes the listed file size when the source omits it. Quark credentials never enter the response headers.
+9. The response exposes `Accept-Ranges`, `Content-Range`, `Content-Type`, and an inline disposition; streamed `206` responses omit `Content-Length` so a seek-cancelled stream never contradicts a declared length. `HEAD` probes with a one-byte range and reports the upstream-declared total, falling back to the listed file size. Quark credentials never enter the response headers.
 10. Rust gives mpv a private local IPC socket. The WebView polls `time-pos` and `duration`, writes bounded metadata to `data/watch_history.json`, and passes the saved position back as `--start` when the user resumes a matching share item.
 
 ## Extension points
