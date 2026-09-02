@@ -6,7 +6,7 @@ Quark Flow is a local, single-user desktop application for browsing a Quark shar
 
 ## Runtime composition
 
-[`src-tauri/src/backend.rs`](../src-tauri/src/backend.rs) owns the Axum HTTP surface, Quark client, current share context, Range streaming, background downloads, drive cleanup, settings, and local watch-history store. `app/static/` contains the file-manager UI, and `src-tauri/src/lib.rs` contains the Tauri desktop shell and mpv process manager.
+[`src-tauri/src/backend.rs`](../src-tauri/src/backend.rs) owns the Axum HTTP surface, Quark client, current share context, Range streaming, background downloads with consent-based drive cleanup, and the local watch-history store. `app/static/` contains the file-manager UI, and `src-tauri/src/lib.rs` contains the Tauri desktop shell and mpv process manager.
 
 The current share context stores `pwd_id`, `passcode`, `stoken`, and metadata for files that have been listed. A stream request must reference a file already present in that context; this prevents arbitrary file IDs from being used through the local endpoint.
 

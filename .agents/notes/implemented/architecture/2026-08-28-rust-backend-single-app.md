@@ -6,7 +6,7 @@ English | [中文](2026-08-28-rust-backend-single-app.zh.md)
 
 ## Problem
 
-The desktop product should start as one application instead of launching a Python FastAPI sidecar. The backend still needs to keep Quark credentials private, expose seekable local HTTP streams for external mpv, and preserve login, share browsing, history, downloads, and drive cleanup behavior.
+The desktop product should start as one application instead of launching a Python FastAPI sidecar. The backend still needs to keep Quark credentials private, expose seekable local HTTP streams for external mpv, and preserve login, share browsing, history, downloads, and consent-based drive cleanup behavior.
 
 ## Decision
 

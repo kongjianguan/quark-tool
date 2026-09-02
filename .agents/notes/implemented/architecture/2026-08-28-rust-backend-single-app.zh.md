@@ -6,7 +6,7 @@ Status: implemented
 
 ## Problem
 
-桌面产品需要作为单个应用启动，而不是再启动 Python FastAPI sidecar。backend 仍然要保护 Quark 凭证，为外部 mpv 提供支持 seek 的本地 HTTP 流，并保留登录、分享浏览、历史、下载和网盘清理行为。
+桌面产品需要作为单个应用启动，而不是再启动 Python FastAPI sidecar。backend 仍然要保护 Quark 凭证，为外部 mpv 提供支持 seek 的本地 HTTP 流，并保留登录、分享浏览、历史、下载和需确认的网盘清理行为。
 
 ## Decision
 

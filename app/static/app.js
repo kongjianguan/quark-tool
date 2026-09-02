@@ -10,9 +10,6 @@ let runtimeReady = !tauriDocument;
 const state = {
   loggedIn: false,
   pwdId: "",
-  // TODO(unused-state): stoken is written on share open and never read; drop it
-  // or use it to validate resume-history against the open share.
-  stoken: "",
   rootItems: [],
   currentItems: [],
   currentFolder: { fid: "0", name: "分享根目录", parent: null },
@@ -65,8 +62,8 @@ function fileKind(item) {
   return "file";
 }
 
-function iconFor(item, open = false) {
-  if (item?.is_dir) return open ? "⌄" : "›";
+function iconFor(item) {
+  if (item?.is_dir) return "›";
   return { video: "▶", audio: "♫", image: "▧", text: "≡", file: "·" }[fileKind(item)];
 }
 
@@ -299,7 +296,7 @@ async function loadFolder(fid, name, parent = null, options = {}) {
   state.currentItems = items;
   state.currentFolder = { fid, name, parent: parent ?? state.folderParents.get(fid) ?? null };
   state.folderMeta.set(fid, state.currentFolder);
-  renderFileList(items);
+  renderFileList();
   renderBreadcrumb();
 }
 
@@ -356,15 +353,12 @@ function subtitleFidsFor(item) {
     .map((candidate) => candidate.fid);
 }
 
-function renderFileList(items = state.currentItems) {
+function renderFileList() {
   const list = $("fileList");
   list.innerHTML = "";
   $("currentFolderName").textContent = state.currentFolder.name;
   $("currentType").textContent = state.currentFolder.fid === "0" ? "SHARE" : "FOLDER";
-  // TODO(dup-filter-sort): this re-implements filteredItems(); render from
-  // filteredItems() and fold sortItems into the name-order case so one
-  // comparator owns ordering.
-  const visible = sortVisibleItems(items).filter((item) => !$("fileSearch").value.trim() || item.name.toLowerCase().includes($("fileSearch").value.trim().toLowerCase()));
+  const visible = filteredItems();
   $("filesHint").classList.toggle("hidden", visible.length > 0);
   for (const item of visible) {
     const row = document.createElement("div");
@@ -735,7 +729,6 @@ $("openShareBtn").addEventListener("click", async () => {
     const data = await api("/api/share/open", { method: "POST", body: JSON.stringify({ url, passcode }) });
     stopPlaybackTracking();
     state.pwdId = data.pwd_id;
-    state.stoken = data.stoken;
     state.rootItems = sortItems(data.items || []);
     state.rootName = "分享根目录";
     state.folderCache.clear();
@@ -777,8 +770,20 @@ $("downloadBtn").addEventListener("click", async () => {
   const files = [...state.selected.values()].filter((item) => !item.is_dir);
   if (!files.length) return;
   try {
-    await api("/api/download/start", { method: "POST", body: JSON.stringify({ files }) });
-    toast(`已加入 ${files.length} 个下载任务`, "success");
+    let data = await api("/api/download/start", { method: "POST", body: JSON.stringify({ files }) });
+    if (data.cleanup_required) {
+      const candidates = (data.deletions || []).map((item) => `${item.name}（${fmtSize(item.size)}）`);
+      const listed = candidates.slice(0, 8).join("、");
+      const more = candidates.length > 8 ? ` 等 ${candidates.length} 项` : "";
+      const message = `网盘剩余空间 ${fmtSize(data.free)}，本次下载需要 ${fmtSize(data.required)}。将删除 ${listed}${more}以腾出空间，是否继续？`;
+      if (!window.confirm(message)) {
+        toast("已取消下载，未删除任何文件");
+        return;
+      }
+      data = await api("/api/download/start", { method: "POST", body: JSON.stringify({ files, allow_cleanup: true }) });
+    }
+    const cleaned = Array.isArray(data.cleaned) ? data.cleaned.length : 0;
+    toast(cleaned ? `已清理 ${cleaned} 项并开始下载` : `已加入 ${files.length} 个下载任务`, "success");
     setView("downloads");
   } catch (error) {
     toast(`下载任务创建失败：${error.message}`, "error");

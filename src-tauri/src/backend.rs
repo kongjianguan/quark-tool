@@ -892,7 +892,7 @@ pub struct BackendState {
     pub history: Arc<HistoryStore>,
     pub downloads: Arc<DownloadManager>,
     pub stream: StreamConfig,
-    pub settings_file: Arc<PathBuf>,
+    pub data_dir: Arc<PathBuf>,
     stream_temp_folder: Arc<tokio::sync::Mutex<Option<String>>>,
     stream_source_cache: Arc<Mutex<HashMap<String, CachedStreamSource>>>,
 }
@@ -906,7 +906,7 @@ impl BackendState {
             history: Arc::new(HistoryStore::new(data_dir.join("watch_history.json"))),
             downloads: Arc::new(DownloadManager::default()),
             stream: StreamConfig::from_env(),
-            settings_file: Arc::new(data_dir.join("config.json")),
+            data_dir: Arc::new(data_dir),
             stream_temp_folder: Arc::new(tokio::sync::Mutex::new(None)),
             stream_source_cache: Arc::new(Mutex::new(HashMap::new())),
         })
@@ -1215,41 +1215,6 @@ fn finite_nonnegative(value: f64) -> f64 {
     }
 }
 
-#[derive(Clone, Serialize, Deserialize)]
-struct Settings {
-    safe_dirs: Vec<String>,
-    keep_free_gb: f64,
-    auto_clean: bool,
-}
-
-impl Default for Settings {
-    fn default() -> Self {
-        Self {
-            safe_dirs: vec!["safeSaved".to_owned()],
-            keep_free_gb: 1.0,
-            auto_clean: false,
-        }
-    }
-}
-
-fn load_settings(state: &BackendState) -> Settings {
-    fs::read_to_string(&*state.settings_file)
-        .ok()
-        .and_then(|text| serde_json::from_str(&text).ok())
-        .unwrap_or_default()
-}
-
-fn save_settings(state: &BackendState, settings: &Settings) -> Result<(), ApiError> {
-    if let Some(parent) = state.settings_file.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|error| ApiError::bad_request(format!("创建数据目录失败: {error}")))?;
-    }
-    let text = serde_json::to_vec_pretty(settings)
-        .map_err(|error| ApiError::bad_request(error.to_string()))?;
-    fs::write(&*state.settings_file, text)
-        .map_err(|error| ApiError::bad_request(format!("保存设置失败: {error}")))
-}
-
 #[derive(Clone, Serialize)]
 struct DownloadFile {
     fid: String,
@@ -1282,6 +1247,10 @@ fn default_root() -> String {
 struct DownloadStartRequest {
     files: Vec<DownloadItemRequest>,
     save_dir: Option<String>,
+    /// Set by the WebView after the user confirms the cleanup dialog; without
+    /// it an insufficient-space plan is returned instead of executed.
+    #[serde(default)]
+    allow_cleanup: bool,
 }
 
 #[derive(Deserialize)]
@@ -1650,14 +1619,6 @@ impl DownloadManager {
             .lock()
             .map(|jobs| jobs.values().map(|state| state.job.clone()).collect())
             .unwrap_or_default()
-    }
-
-    fn snapshot_one(&self, id: &str) -> Option<DownloadJob> {
-        self.jobs
-            .lock()
-            .ok()?
-            .get(id)
-            .map(|state| state.job.clone())
     }
 
     fn cancel(&self, id: &str) -> bool {
@@ -2702,12 +2663,6 @@ fn qr_data_url(url: &str) -> Result<String, QuarkError> {
     ))
 }
 
-async fn config(State(state): State<BackendState>) -> Json<Value> {
-    Json(
-        json!({ "default_save_dir": state.settings_file.parent().unwrap_or_else(|| std::path::Path::new("data")).join("downloads").display().to_string() }),
-    )
-}
-
 async fn history_list(State(state): State<BackendState>) -> Json<Vec<WatchHistoryEntry>> {
     Json(state.history.load())
 }
@@ -2739,42 +2694,10 @@ async fn history_clear(State(state): State<BackendState>) -> Result<Json<Value>,
     Ok(Json(json!({ "ok": true })))
 }
 
-#[derive(Deserialize)]
-struct SettingsRequest {
-    safe_dirs: Option<Vec<String>>,
-    keep_free_gb: Option<f64>,
-    auto_clean: Option<bool>,
-}
-
-async fn settings_get(State(state): State<BackendState>) -> Json<Settings> {
-    Json(load_settings(&state))
-}
-
-async fn settings_post(
-    State(state): State<BackendState>,
-    Json(request): Json<SettingsRequest>,
-) -> Result<Json<Settings>, ApiError> {
-    let mut settings = load_settings(&state);
-    if let Some(safe_dirs) = request.safe_dirs {
-        settings.safe_dirs = safe_dirs
-            .into_iter()
-            .map(|name| name.trim().to_owned())
-            .filter(|name| !name.is_empty())
-            .collect();
-    }
-    if let Some(keep_free_gb) = request.keep_free_gb {
-        settings.keep_free_gb = if keep_free_gb.is_finite() {
-            keep_free_gb.max(0.0)
-        } else {
-            0.0
-        };
-    }
-    if let Some(auto_clean) = request.auto_clean {
-        settings.auto_clean = auto_clean;
-    }
-    save_settings(&state, &settings)?;
-    Ok(Json(settings))
-}
+/// Headroom kept on the drive beyond the pending download so the account keeps
+/// working while the transfer runs. This replaces the old configurable
+/// `keep_free_gb` setting with a fixed constant.
+const CLEANUP_KEEP_FREE_BYTES: i64 = 1024 * 1024 * 1024;
 
 async fn download_start(
     State(state): State<BackendState>,
@@ -2786,62 +2709,56 @@ async fn download_start(
         .map_err(|_| ApiError::bad_request("分享状态锁不可用"))?
         .clone()
         .ok_or_else(|| ApiError::bad_request("请先打开分享链接"))?;
-    let mut auto_cleaned = Vec::new();
-    let settings = load_settings(&state);
-    if settings.auto_clean {
-        let required = request
-            .files
-            .iter()
-            .map(|file| file.size.max(0))
-            .sum::<i64>();
-        let scan = drive_scan_value(&state, required).await?;
-        let plan = scan.get("plan").cloned().unwrap_or_else(|| json!({}));
-        let needed = plan.get("needed").and_then(Value::as_i64).unwrap_or(0);
+    let required = request.files.iter().map(|file| file.size.max(0)).sum::<i64>();
+    let plan = drive_cleanup_plan(&state, required).await?;
+    let mut cleaned = Vec::new();
+    if plan
+        .get("needed")
+        .and_then(Value::as_i64)
+        .unwrap_or(0)
+        > 0
+    {
         let deletions = plan
             .get("deletions")
             .and_then(Value::as_array)
             .cloned()
             .unwrap_or_default();
-        if needed > 0 && !deletions.is_empty() {
-            let fids = deletions
-                .iter()
-                .filter_map(|item| item.get("fid").and_then(Value::as_str).map(str::to_owned))
-                .collect::<Vec<_>>();
-            state
-                .client
-                .delete_files(&fids)
-                .await
-                .map_err(ApiError::from_quark)?;
-            auto_cleaned = deletions;
+        if !request.allow_cleanup {
+            // Insufficient space needs an explicit user decision, so the
+            // response reports the plan instead of starting the job.
+            return Ok(Json(json!({
+                "cleanup_required": true,
+                "required": required,
+                "free": plan.get("free").cloned().unwrap_or_else(|| json!(0)),
+                "deletions": deletions,
+            })));
         }
+        if deletions.is_empty() {
+            return Err(ApiError::bad_request("网盘空间不足，且没有可清理的文件"));
+        }
+        let fids = deletions
+            .iter()
+            .filter_map(|item| item.get("fid").and_then(Value::as_str).map(str::to_owned))
+            .collect::<Vec<_>>();
+        state
+            .client
+            .delete_files(&fids)
+            .await
+            .map_err(ApiError::from_quark)?;
+        cleaned = deletions;
     }
-    let default_dir = state
-        .settings_file
-        .parent()
-        .unwrap_or_else(|| std::path::Path::new("data"))
-        .join("downloads");
+    let default_dir = state.data_dir.join("downloads");
     let (job_id, count) =
         state
             .downloads
             .start(state.client.clone(), share, request, default_dir)?;
     Ok(Json(
-        json!({ "job_id": job_id, "count": count, "auto_cleaned": auto_cleaned }),
+        json!({ "job_id": job_id, "count": count, "cleaned": cleaned }),
     ))
 }
 
 async fn downloads_list(State(state): State<BackendState>) -> Json<Vec<DownloadJob>> {
     Json(state.downloads.snapshot())
-}
-
-async fn download_job(
-    State(state): State<BackendState>,
-    AxumPath(id): AxumPath<String>,
-) -> Result<Json<DownloadJob>, ApiError> {
-    state
-        .downloads
-        .snapshot_one(&id)
-        .map(Json)
-        .ok_or_else(|| ApiError::not_found("任务不存在"))
 }
 
 async fn download_cancel(
@@ -2851,8 +2768,10 @@ async fn download_cancel(
     Json(json!({ "ok": state.downloads.cancel(&request.job_id) }))
 }
 
-fn is_safe_drive_name(name: &str, safe_dirs: &[String]) -> bool {
-    name.starts_with("quark-dl-") || safe_dirs.iter().any(|safe| safe == name)
+fn is_safe_drive_name(name: &str) -> bool {
+    // Folders produced by this tool's own download jobs are never cleanup
+    // candidates; everything else is listed for the user to confirm.
+    name.starts_with("quark-dl-")
 }
 
 #[async_recursion::async_recursion]
@@ -2888,7 +2807,11 @@ async fn folder_size(
     Ok(total)
 }
 
-async fn drive_capacity(State(state): State<BackendState>) -> Result<Json<Value>, ApiError> {
+/// Space plan for a pending download: scan root-level drive usage, then pick
+/// the largest non-protected root items whose removal restores
+/// `CLEANUP_KEEP_FREE_BYTES + required` bytes of headroom. The caller must get
+/// explicit user consent before deleting anything in `deletions`.
+async fn drive_cleanup_plan(state: &BackendState, required: i64) -> Result<Value, ApiError> {
     if !state.client.is_logged_in().await {
         return Err(ApiError {
             status: StatusCode::UNAUTHORIZED,
@@ -2896,24 +2819,6 @@ async fn drive_capacity(State(state): State<BackendState>) -> Result<Json<Value>
             auth_required: true,
         });
     }
-    Ok(Json(
-        state
-            .client
-            .capacity()
-            .await
-            .map_err(ApiError::from_quark)?,
-    ))
-}
-
-async fn drive_scan_value(state: &BackendState, extra_keep: i64) -> Result<Value, ApiError> {
-    if !state.client.is_logged_in().await {
-        return Err(ApiError {
-            status: StatusCode::UNAUTHORIZED,
-            detail: "未登录".to_owned(),
-            auth_required: true,
-        });
-    }
-    let settings = load_settings(&state);
     let capacity = state
         .client
         .capacity()
@@ -2941,11 +2846,10 @@ async fn drive_scan_value(state: &BackendState, extra_keep: i64) -> Result<Value
             item.size.max(0)
         };
         total_used += size;
-        scanned.push(json!({ "fid": item.fid, "name": item.name, "is_dir": item.is_dir, "size": size, "safe": is_safe_drive_name(&item.name, &settings.safe_dirs) }));
+        scanned.push(json!({ "fid": item.fid, "name": item.name, "is_dir": item.is_dir, "size": size, "safe": is_safe_drive_name(&item.name) }));
     }
     let free = (total_capacity - total_used).max(0);
-    let keep_free = ((settings.keep_free_gb.max(0.0) * 1024.0 * 1024.0 * 1024.0) as i64)
-        .saturating_add(extra_keep.max(0));
+    let keep_free = CLEANUP_KEEP_FREE_BYTES.saturating_add(required.max(0));
     let needed = (keep_free - free).max(0);
     let mut deletions = scanned
         .iter()
@@ -2973,59 +2877,14 @@ async fn drive_scan_value(state: &BackendState, extra_keep: i64) -> Result<Value
         true
     });
     Ok(json!({
-        "capacity": capacity,
-        "items": scanned,
         "total_used": total_used,
-        "plan": { "total_capacity": total_capacity, "total_used": total_used, "free": free, "keep_free": keep_free, "needed": needed, "enough": needed <= 0, "deletions": deletions, "freed": freed },
-        "settings": settings,
+        "free": free,
+        "required": required,
+        "needed": needed,
+        "enough": needed <= 0,
+        "deletions": deletions,
+        "freed": freed,
     }))
-}
-
-async fn drive_scan(State(state): State<BackendState>) -> Result<Json<Value>, ApiError> {
-    Ok(Json(drive_scan_value(&state, 0).await?))
-}
-
-#[derive(Deserialize)]
-struct CleanupRequest {
-    #[serde(default)]
-    confirm: bool,
-}
-
-async fn drive_cleanup(
-    State(state): State<BackendState>,
-    Json(request): Json<CleanupRequest>,
-) -> Result<Json<Value>, ApiError> {
-    let scan = drive_scan_value(&state, 0).await?;
-    let plan = scan.get("plan").cloned().unwrap_or_else(|| json!({}));
-    let needed = plan.get("needed").and_then(Value::as_i64).unwrap_or(0);
-    if needed <= 0 {
-        return Ok(Json(
-            json!({ "ok": true, "skipped": "空间充足，无需清理", "plan": plan, "result": Value::Null }),
-        ));
-    }
-    if !request.confirm {
-        return Err(ApiError::bad_request("请先确认清理计划（confirm=true）"));
-    }
-    let deletions = plan
-        .get("deletions")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    if deletions.is_empty() {
-        return Err(ApiError::bad_request("没有可清理的安全区之外文件"));
-    }
-    let fids = deletions
-        .iter()
-        .filter_map(|item| item.get("fid").and_then(Value::as_str).map(str::to_owned))
-        .collect::<Vec<_>>();
-    state
-        .client
-        .delete_files(&fids)
-        .await
-        .map_err(ApiError::from_quark)?;
-    Ok(Json(
-        json!({ "ok": true, "plan": plan, "result": { "deleted": deletions, "freed": plan.get("freed").cloned().unwrap_or_else(|| json!(0)) } }),
-    ))
 }
 
 pub fn router(state: BackendState) -> Router {
@@ -3046,18 +2905,12 @@ pub fn router(state: BackendState) -> Router {
         )
         .route("/api/download/start", post(download_start))
         .route("/api/downloads", get(downloads_list))
-        .route("/api/downloads/{id}", get(download_job))
         .route("/api/downloads/cancel", post(download_cancel))
-        .route("/api/config", get(config))
         .route(
             "/api/history",
             get(history_list).post(history_upsert).delete(history_clear),
         )
         .route("/api/history/{fid}", delete(history_remove))
-        .route("/api/settings", get(settings_get).post(settings_post))
-        .route("/api/drive/capacity", get(drive_capacity))
-        .route("/api/drive/scan", get(drive_scan))
-        .route("/api/drive/cleanup", post(drive_cleanup))
         .layer(
             CorsLayer::new()
                 .allow_origin(Any)

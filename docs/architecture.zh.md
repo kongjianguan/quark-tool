@@ -6,7 +6,7 @@ Quark Flow 是一个本地单用户桌面应用，用于浏览 Quark 分享内�
 
 ## 运行时组成
 
-[`src-tauri/src/backend.rs`](../src-tauri/src/backend.rs) 负责 Axum HTTP 接口、Quark client、当前分享上下文、Range 流、后台下载、网盘清理、设置和本地观看历史存储。`app/static/` 包含文件管理器界面，`src-tauri/src/lib.rs` 包含 Tauri 桌面壳和 mpv 进程管理。
+[`src-tauri/src/backend.rs`](../src-tauri/src/backend.rs) 负责 Axum HTTP 接口、Quark client、当前分享上下文、Range 流、带确认清理的后台下载和本地观看历史存储。`app/static/` 包含文件管理器界面，`src-tauri/src/lib.rs` 包含 Tauri 桌面壳和 mpv 进程管理。
 
 当前分享上下文保存 `pwd_id`、`passcode`、`stoken` 以及已经列出过的文件元数据。流媒体请求必须引用该上下文中已有的文件；这样可以避免通过本地接口任意尝试文件 ID。
 

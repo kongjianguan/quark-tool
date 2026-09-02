@@ -392,11 +392,6 @@ fn mpv_play(manager: tauri::State<'_, MpvManager>, request: MpvPlayRequest) -> R
 }
 
 #[tauri::command]
-fn mpv_stop(manager: tauri::State<'_, MpvManager>) {
-    manager.stop();
-}
-
-#[tauri::command]
 fn mpv_progress(manager: tauri::State<'_, MpvManager>) -> Option<MpvProgress> {
     manager.progress()
 }
@@ -431,7 +426,6 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             backend_url_command,
             mpv_play,
-            mpv_stop,
             mpv_progress
         ])
         .setup(|app| {
