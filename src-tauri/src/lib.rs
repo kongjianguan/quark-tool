@@ -119,7 +119,7 @@ impl MpvManager {
             .arg("--keep-open=no")
             .arg("--title=Quark Flow")
             .arg("--cache=yes")
-            .arg("--cache-secs=30")
+            .arg("--cache-secs=15")
             .arg(format!("--input-ipc-server={}", ipc_path.display()));
         if let Some(start_seconds) = request
             .start_seconds
@@ -175,46 +175,87 @@ impl MpvManager {
             let _ = std::fs::remove_file(finished.ipc_path);
             return None;
         }
+        let fid = active.fid.clone();
+        let ipc_path = active.ipc_path.clone();
         #[cfg(unix)]
         {
             use std::os::unix::net::UnixStream;
 
-            let mut stream = UnixStream::connect(&active.ipc_path).ok()?;
+            let mut stream = UnixStream::connect(&ipc_path).ok()?;
             stream
                 .set_read_timeout(Some(Duration::from_millis(500)))
                 .ok()?;
-            for (request_id, property) in [(1, "time-pos"), (2, "duration")] {
-                let command = serde_json::json!({
-                    "command": ["get_property", property],
-                    "request_id": request_id,
-                });
-                writeln!(stream, "{command}").ok()?;
-            }
-            let mut reader = BufReader::new(stream);
-            let mut values: [Option<f64>; 2] = [None, None];
-            for _ in 0..2 {
-                let mut line = String::new();
-                reader.read_line(&mut line).ok()?;
-                let value: serde_json::Value = serde_json::from_str(&line).ok()?;
-                let request_id = value.get("request_id")?.as_u64()?;
-                let slot = match request_id {
-                    1 => &mut values[0],
-                    2 => &mut values[1],
-                    _ => continue,
-                };
-                *slot = value.get("data").and_then(serde_json::Value::as_f64);
-            }
-            return Some(MpvProgress {
-                fid: active.fid.clone(),
-                position: values[0].unwrap_or(0.0).max(0.0),
-                duration: values[1].unwrap_or(0.0).max(0.0),
+            return mpv_progress_from_stream(&mut stream).map(|(position, duration)| MpvProgress {
+                fid,
+                position,
+                duration,
             });
         }
-        #[cfg(not(unix))]
+        #[cfg(windows)]
         {
+            // A named pipe opened as a file has no read timeout, so the
+            // protocol runs on a worker thread bounded by a channel timeout to
+            // keep the session lock free.
+            let (sender, receiver) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let result = std::fs::OpenOptions::new()
+                    .read(true)
+                    .write(true)
+                    .open(&ipc_path)
+                    .ok()
+                    .and_then(|mut stream| mpv_progress_from_stream(&mut stream));
+                let _ = sender.send(result);
+            });
+            let values = match receiver.recv_timeout(Duration::from_millis(800)) {
+                Ok(Some(values)) => values,
+                _ => return None,
+            };
+            return Some(MpvProgress {
+                fid,
+                position: values.0,
+                duration: values.1,
+            });
+        }
+        #[cfg(not(any(unix, windows)))]
+        {
+            let _ = fid;
             None
         }
     }
+}
+
+/// Speak mpv's JSON IPC protocol: request `time-pos` and `duration` and read
+/// the replies regardless of unrelated event lines in between.
+fn mpv_progress_from_stream<S: std::io::Read + std::io::Write>(
+    stream: &mut S,
+) -> Option<(f64, f64)> {
+    for (request_id, property) in [(1u64, "time-pos"), (2, "duration")] {
+        let command = serde_json::json!({
+            "command": ["get_property", property],
+            "request_id": request_id,
+        });
+        writeln!(stream, "{command}").ok()?;
+    }
+    let mut reader = BufReader::new(&mut *stream);
+    let mut values: [Option<f64>; 2] = [None, None];
+    for _ in 0..2 {
+        let mut line = String::new();
+        reader.read_line(&mut line).ok()?;
+        if line.is_empty() {
+            return None;
+        }
+        let value: serde_json::Value = serde_json::from_str(&line).ok()?;
+        let slot = match value.get("request_id").and_then(serde_json::Value::as_u64) {
+            Some(1) => &mut values[0],
+            Some(2) => &mut values[1],
+            _ => continue,
+        };
+        *slot = value.get("data").and_then(serde_json::Value::as_f64);
+    }
+    Some((
+        values[0].unwrap_or(0.0).max(0.0),
+        values[1].unwrap_or(0.0).max(0.0),
+    ))
 }
 
 impl Drop for MpvManager {
@@ -224,6 +265,9 @@ impl Drop for MpvManager {
 }
 
 fn mpv_ipc_path() -> PathBuf {
+    if cfg!(windows) {
+        return PathBuf::from(format!(r"\\.\pipe\quark-flow-mpv-{}", std::process::id()));
+    }
     env::temp_dir().join(format!("quark-flow-mpv-{}.sock", std::process::id()))
 }
 
