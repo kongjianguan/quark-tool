@@ -13,6 +13,7 @@ import mimetypes
 import os
 import re
 import threading
+import time
 import urllib.parse
 from concurrent.futures import CancelledError, Future, ThreadPoolExecutor
 from dataclasses import dataclass
@@ -55,6 +56,14 @@ def _env_int(name: str, default: int, minimum: int, maximum: int) -> int:
     return max(minimum, min(value, maximum))
 
 
+def _env_float(name: str, default: float, minimum: float, maximum: float) -> float:
+    try:
+        value = float(os.environ.get(name, default))
+    except (TypeError, ValueError):
+        return default
+    return max(minimum, min(value, maximum))
+
+
 PARALLEL_RANGE_CHUNK_SIZE = _env_int(
     "QUARK_STREAM_CHUNK_BYTES",
     128 * 1024,
@@ -64,8 +73,13 @@ PARALLEL_RANGE_CHUNK_SIZE = _env_int(
 PARALLEL_RANGE_WORKERS = _env_int("QUARK_STREAM_WORKERS", 64, 1, 64)
 PARALLEL_RANGE_RETRIES = _env_int("QUARK_STREAM_RETRIES", 2, 0, 4)
 PARALLEL_RANGE_THRESHOLD = PARALLEL_RANGE_CHUNK_SIZE * 2
+SOURCE_CACHE_TTL = _env_float("QUARK_STREAM_SOURCE_TTL", 600.0, 0.0, 3600.0)
 RETRY_BACKOFF_SECONDS = (0.25, 0.75, 1.5, 3.0)
 STREAM_TIMEOUT = httpx.Timeout(connect=15.0, read=15.0, write=15.0, pool=15.0)
+
+# One process-wide pool: per-request executors churned up to 64 threads per
+# player seek. The per-request window still bounds in-flight parts.
+_PARALLEL_POOL = ThreadPoolExecutor(max_workers=PARALLEL_RANGE_WORKERS, thread_name_prefix="quark-stream")
 
 
 class StreamAuthRequired(QuarkError):
@@ -81,7 +95,6 @@ class ByteRange:
     start: int
     end: int
     total: int
-    open_ended: bool = False
 
     @property
     def length(self) -> int:
@@ -139,7 +152,7 @@ def parse_range(value: str | None, total: int) -> ByteRange | None:
         end = min(end, total - 1)
         if end < start:
             raise RangeNotSatisfiable("Range 终点小于起点")
-        return ByteRange(start, end, total, open_ended=not raw_end)
+        return ByteRange(start, end, total)
 
     suffix_length = int(raw_end)
     if suffix_length <= 0:
@@ -187,6 +200,9 @@ class StreamManager:
         self._temp_lock = threading.Lock()
         self._parallel_lock = threading.Lock()
         self._active_parallel: dict[str, Any] = {}
+        self._source_lock = threading.Lock()
+        # fid -> (expires_at_monotonic, url, cookie); direct signed URLs only.
+        self._source_cache: dict[str, tuple[float, str, str]] = {}
         self._temp_folder_id: str | None = None
         self._temp_files: set[str] = set()
 
@@ -490,7 +506,6 @@ class StreamManager:
     ) -> StreamLease:
         part_count = self._range_part_count(requested)
         worker_count = min(PARALLEL_RANGE_WORKERS, part_count)
-        executor = ThreadPoolExecutor(max_workers=worker_count, thread_name_prefix="quark-stream")
         cancel_event = threading.Event()
         pending: dict[int, Future[bytes]] = {}
         next_part = 0
@@ -501,7 +516,7 @@ class StreamManager:
             nonlocal next_part
             while not cancel_event.is_set() and next_part < part_count and len(pending) < worker_count:
                 start, end = self._range_part(requested, next_part)
-                pending[next_part] = executor.submit(
+                pending[next_part] = _PARALLEL_POOL.submit(
                     self._fetch_range_part,
                     url,
                     cookie,
@@ -519,9 +534,10 @@ class StreamManager:
                 aborted = True
                 cancel_event.set()
                 futures = list(pending.values())
+            # Queued parts are cancelled outright; running parts observe
+            # cancel_event before sending and between body chunks.
             for future in futures:
                 future.cancel()
-            executor.shutdown(wait=False, cancel_futures=True)
 
         fid = str(item.get("fid") or "")
 
@@ -594,6 +610,7 @@ class StreamManager:
                 finished = True
             abort_executor()
             unregister()
+            self._cleanup_file(temp_fid)
 
         def body() -> Iterator[bytes]:
             try:
@@ -636,6 +653,7 @@ class StreamManager:
         with self._auth_lock:
             try:
                 self.client.ensure_puus(force=True)
+                self._forget_source(item.get("fid"))
                 url, cookie, temp_fid = self._source(item, share)
             except StreamAuthRequired:
                 raise
@@ -646,6 +664,31 @@ class StreamManager:
         if previous_temp_fid and previous_temp_fid != temp_fid:
             self._cleanup_file(previous_temp_fid)
         return self._send(url, cookie, range_header), temp_fid
+
+    def _resolve_source(self, item: dict[str, Any], share: dict[str, Any]) -> tuple[str, str, str | None]:
+        """Resolve a signed URL with a short-lived cache for direct sources.
+
+        Personal-drive fallback copies are never cached: their lease owns the
+        temp file lifecycle, so caching would either pin or orphan the copy.
+        """
+        fid = str(item.get("fid") or "")
+        if SOURCE_CACHE_TTL > 0:
+            now = time.monotonic()
+            with self._source_lock:
+                entry = self._source_cache.get(fid)
+                if entry and entry[0] > now:
+                    return entry[1], entry[2], None
+                if entry:
+                    self._source_cache.pop(fid, None)
+        url, cookie, temp_fid = self._source(item, share)
+        if SOURCE_CACHE_TTL > 0 and temp_fid is None:
+            with self._source_lock:
+                self._source_cache[fid] = (time.monotonic() + SOURCE_CACHE_TTL, url, cookie)
+        return url, cookie, temp_fid
+
+    def _forget_source(self, fid: str | None) -> None:
+        with self._source_lock:
+            self._source_cache.pop(str(fid or ""), None)
 
     def open(
         self,
@@ -659,7 +702,7 @@ class StreamManager:
         requested = parse_range(range_header, total)
         self._cancel_active_parallel(str(item.get("fid") or ""))
         try:
-            url, cookie, temp_fid = self._source(item, share)
+            url, cookie, temp_fid = self._resolve_source(item, share)
         except (httpx.HTTPError, OSError) as exc:
             raise UpstreamRangeError(f"获取上游流媒体来源失败: {exc}") from exc
         if requested and requested.length >= PARALLEL_RANGE_THRESHOLD:

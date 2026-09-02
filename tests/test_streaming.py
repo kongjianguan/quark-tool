@@ -3,6 +3,7 @@ from __future__ import annotations
 import time
 import unittest
 from threading import Lock
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import httpx
@@ -127,12 +128,51 @@ class StreamManagerTest(unittest.TestCase):
         self.assertEqual(payload, bytes(value % 251 for value in range(262144, 786432)))
         self.assertEqual(lease.headers["Content-Range"], "bytes 262144-786431/1048576")
 
-    def test_open_ended_range_is_marked(self):
-        requested = parse_range("bytes=262144-", 1048576)
+    def test_resolve_source_caches_direct_url(self):
+        calls: list[str] = []
 
-        self.assertIsNotNone(requested)
-        self.assertTrue(requested.open_ended)
-        self.assertEqual(requested.end, 1048575)
+        def source(item, share):
+            calls.append(item["fid"])
+            return (f"https://source.invalid/{len(calls)}", "cookie", None)
+
+        self.manager._source = source
+        item = {"fid": "file", "name": "episode.mkv", "size": 1048576}
+
+        first = self.manager._resolve_source(item, {})
+        second = self.manager._resolve_source(item, {})
+
+        self.assertEqual(first, second)
+        self.assertEqual(len(calls), 1)
+
+    def test_resolve_source_never_caches_temp_copy(self):
+        calls: list[str] = []
+
+        def source(item, share):
+            calls.append(item["fid"])
+            return ("https://source.invalid/personal", "cookie", "temp-fid")
+
+        self.manager._source = source
+        item = {"fid": "file", "name": "episode.mkv", "size": 1048576}
+
+        self.manager._resolve_source(item, {})
+        self.manager._resolve_source(item, {})
+
+        self.assertEqual(len(calls), 2)
+
+    def test_parallel_lease_cleanup_deletes_temp_copy(self):
+        self.install_sender()
+        deleted: list[list[str]] = []
+        self.manager._source = lambda item, share: ("https://source.invalid/file", "cookie", "temp-fid")
+        self.manager._temp_files.add("temp-fid")
+        self.manager.client = SimpleNamespace(delete_files=lambda fids: deleted.append(fids))
+        item = {"fid": "file", "name": "episode.mkv", "size": 1048576}
+
+        lease = self.manager.open(item, {}, "bytes=0-1048575")
+        b"".join(lease.iterator)
+        lease.cleanup()
+
+        self.assertEqual(deleted, [["temp-fid"]])
+        self.assertNotIn("temp-fid", self.manager._temp_files)
 
     def test_parallel_range_retries_transient_read_failure(self):
         calls_by_range: dict[tuple[int, int], int] = {}
