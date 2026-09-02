@@ -10,6 +10,8 @@ let runtimeReady = !tauriDocument;
 const state = {
   loggedIn: false,
   pwdId: "",
+  // TODO(unused-state): stoken is written on share open and never read; drop it
+  // or use it to validate resume-history against the open share.
   stoken: "",
   rootItems: [],
   currentItems: [],
@@ -359,6 +361,9 @@ function renderFileList(items = state.currentItems) {
   list.innerHTML = "";
   $("currentFolderName").textContent = state.currentFolder.name;
   $("currentType").textContent = state.currentFolder.fid === "0" ? "SHARE" : "FOLDER";
+  // TODO(dup-filter-sort): this re-implements filteredItems(); render from
+  // filteredItems() and fold sortItems into the name-order case so one
+  // comparator owns ordering.
   const visible = sortVisibleItems(items).filter((item) => !$("fileSearch").value.trim() || item.name.toLowerCase().includes($("fileSearch").value.trim().toLowerCase()));
   $("filesHint").classList.toggle("hidden", visible.length > 0);
   for (const item of visible) {
